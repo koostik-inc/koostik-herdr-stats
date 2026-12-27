@@ -19,6 +19,8 @@ D:      ░░░░░░░░░░░░    0%   2.5 GB
 - The right-hand column is the space used, and the badges are total memory and disk capacity. Hover a row for what is free.
 - Rest the pointer on CPU for a card with its name, an equalizer band for each core and the recent past, or on GPU for one
   with each graphics card's last readings. The GPU bar is the busiest card, and a core is as busy as its busiest thread.
+- Shows the machine the selected space is on, and names it in the header. The plugin has to be installed there too, in
+  Herdr's usual folder. Only that machine is measured; the others keep their last readings for when you return.
 - Click the header to fold the panel. Folded, a red dot means something is at 75% or more.
 - Disk bars show space used, one per fixed drive. On Linux that is each built-in disk, by where it is mounted;
   removable and network drives, `/boot` and read-only images are left out. On a Mac it is the built-in disk.

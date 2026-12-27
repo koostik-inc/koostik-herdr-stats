@@ -3,7 +3,7 @@
 // The panel's look follows claude-usage by Víctor Falcón (MIT, see THIRD-PARTY.txt in the repo).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, HoverCard } from "gpui-base";
-import { appHome, checking, exec, layout, run, setShared, shared, theme, window } from "herdr";
+import { appHome, checking, exec, layout, machines, run, setShared, shared, spaces, theme, window } from "herdr";
 import { HISTORY, RECENT, bandsOf, card, meter, nextPeaks, section, strip } from "./card.js";
 
 const MOD = "koostik-stats";
@@ -11,6 +11,7 @@ const FOLDED_KEY = `${MOD}.folded`;
 const SAMPLE_MS = 1000; // how long the sampler measures CPU and GPU for
 const PAUSE_MS = 1000; // rest between samples
 const RETRY_MS = 10000; // rest after a failure
+const WATCH_MS = 250; // how often to look whether another machine's space is shown
 const WARN = 75, HOT = 90; // percent
 const NARROW = 160; // the app's own threshold for a folded sidebar
 // Fixed sizes, so the block can be made exactly as tall as the panel.
@@ -25,6 +26,29 @@ const size = (bytes) => {
 const percent = (used, total) => (total > 0 ? (used / total) * 100 : 0);
 
 const clamp = (pct) => Math.round(Math.max(0, Math.min(100, pct)));
+
+// The machine the shown space is on; null is this computer.
+const here = () => spaces().find((s) => s.active)?.machine ?? null;
+
+// Another machine runs its own installed copy. Commands start in the home folder there. Its system isn't known,
+// so the first of these that starts is kept: a shell for Linux and macOS, then the one Windows has.
+// (No `.exe` here: the installer would change it to suit this computer.)
+const REMOTE = [
+  ["sh", ["-c", `x="\${HERDR_APP_HOME:-\${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/mods/${MOD}/herdr-stats"; [ -x "$x" ] || exit 127; exec "$x" sample ${SAMPLE_MS}`]],
+  ["cmd", ["/c", `if exist .config\\herdr-app\\mods\\${MOD}\\main.js (.config\\herdr-app\\mods\\${MOD}\\herdr-stats sample ${SAMPLE_MS}) else exit 127`]],
+];
+
+// What is known of one machine. Kept while another is shown, so its past is there on the way back.
+const unread = (machine) => ({
+  machine,
+  groups: [], // none until its first reading
+  error: null,
+  stale: true, // shown again, but not measured again yet
+  remote: null, // which of REMOTE works there
+  cpu: { name: "CPU", cores: [], history: [], peaks: [] },
+  gpus: [], // { name, history }
+  times: [], // when each of the last RECENT readings came
+});
 
 // `C:`, `/` or `/home` as they are, and `/mnt/data` as `data`, for which there is room.
 const diskLabel = (name) => (name.lastIndexOf("/") > 0 ? name.slice(name.lastIndexOf("/") + 1) : name);
@@ -61,56 +85,103 @@ function ownNode(node) {
   return null;
 }
 
+function output(r) {
+  if (r.code !== 0) throw new Error(r.stderr.trim() || `herdr-stats exited with ${r.code}`);
+  return r.stdout;
+}
+
+const span = (ms) => {
+  const seconds = Math.round(ms / 1000);
+  return seconds < 120 ? `${seconds} seconds` : `${Math.round(seconds / 60)} minutes`;
+};
+
 export default class Stats extends View {
   init(_props, cx) {
-    this.groups = [{ name: "System", badge: null, tip: "Measuring…", rows: [] }];
-    this.error = null;
     this.width = 268;
     this.open = null; // the row whose card is showing
-    this.cpu = { name: "CPU", cores: [], history: [], peaks: [] };
-    this.gpus = []; // { name, history, peaks }
-    this.times = []; // when each of the last RECENT readings came
-    if (!checking()) this.poll(cx);
+    this.known = new Map(); // machine -> unread(machine), filled in
+    this.polled = undefined; // the machine being measured
+    this.turn = 0; // goes up when that changes, which ends the last one's polling
+    if (checking()) return;
+    this.follow(cx);
+    cx.timer.every(WATCH_MS, (cx) => this.follow(cx));
   }
 
-  poll(cx) {
+  // The shown machine's readings.
+  get now() {
+    const machine = here();
+    if (!this.known.has(machine)) this.known.set(machine, unread(machine));
+    return this.known.get(machine);
+  }
+
+  // Measures the shown machine, and only that one. Drawing can't start work, so a timer looks.
+  follow(cx) {
+    const now = this.now;
+    if (now.machine === this.polled) return;
+    this.polled = now.machine;
+    now.stale = true;
+    this.poll(now, ++this.turn, cx);
+  }
+
+  poll(of, turn, cx) {
     cx.spawn(async (cx) => {
       let next = PAUSE_MS;
       if (window()?.visible !== false) {
         try {
-          const r = await exec(`${appHome()}/mods/${MOD}/herdr-stats.exe`, ["sample", String(SAMPLE_MS)], { timeout: 15000 });
-          if (r.code !== 0) throw new Error(r.stderr.trim() || `herdr-stats exited with ${r.code}`);
-          const reading = JSON.parse(r.stdout);
-          this.record(reading);
-          this.show(toGroups(reading), null, cx);
+          const reading = JSON.parse(await this.sample(of));
+          this.update(of, cx, () => {
+            this.record(of, reading);
+            of.groups = toGroups(reading);
+            of.error = null;
+            of.stale = false;
+          });
         } catch (e) {
           next = RETRY_MS;
           // The last reading stays, dimmed.
-          this.show(this.groups, `Stats unavailable: ${e?.message ?? e}`, cx);
+          this.update(of, cx, () => { of.error = `${e?.message ?? e}`; });
         }
       }
-      cx.timer.after(next, (cx) => this.poll(cx));
+      if (turn === this.turn) cx.timer.after(next, (cx) => { if (turn === this.turn) this.poll(of, turn, cx); });
     });
   }
 
+  // One reading, as JSON.
+  async sample(of) {
+    const { machine } = of;
+    if (machine === null) return output(await exec(`${appHome()}/mods/${MOD}/herdr-stats.exe`, ["sample", String(SAMPLE_MS)], { timeout: 15000 }));
+    if (machines().find((m) => m.name === machine)?.layout === "unavailable") throw new Error(`Can't reach ${machine}`);
+    for (const way of of.remote ? [of.remote] : REMOTE) {
+      let r;
+      try {
+        r = await exec(...way, { on: machine, timeout: 15000 });
+      } catch (e) {
+        if (/cannot start/.test(e?.message ?? e)) continue; // not that kind of system
+        throw e;
+      }
+      if (r.code === 127) throw new Error("Not installed on this machine");
+      of.remote = way;
+      return output(r);
+    }
+    throw new Error(`Can't run programs on ${machine}`);
+  }
+
   // What the cards draw. Kept up while they are closed, so they open with a past.
-  record({ cpu_name, cpu, cores, gpus }) {
+  record(of, { cpu_name, cpu, cores, gpus }) {
     const add = (list, value, max) => [...list, value].slice(-max);
-    this.times = add(this.times, Date.now(), RECENT);
-    this.cpu = { name: cpu_name || "CPU", cores, history: add(this.cpu.history, clamp(cpu), HISTORY), peaks: nextPeaks(this.cpu.peaks, bandsOf(cores)) };
-    this.gpus = gpus.map((g, i) => {
-      const before = this.gpus[i]?.name === g.name ? this.gpus[i].history : [];
+    of.times = add(of.times, Date.now(), RECENT);
+    of.cpu = { name: cpu_name || "CPU", cores, history: add(of.cpu.history, clamp(cpu), HISTORY), peaks: nextPeaks(of.cpu.peaks, bandsOf(cores)) };
+    of.gpus = gpus.map((g, i) => {
+      const before = of.gpus[i]?.name === g.name ? of.gpus[i].history : [];
       return { name: g.name, history: add(before, clamp(g.pct), RECENT) };
     });
   }
 
   // A redraw repaints the whole window, so skip it when nothing on screen changes.
-  show(groups, error, cx) {
-    const seen = () => JSON.stringify(folded() ? near(this.groups) : [this.groups, this.error]);
+  update(of, cx, change) {
+    const seen = () => JSON.stringify(folded() ? near(of.groups) : [of.groups, of.error, of.stale]);
     const before = seen();
-    this.groups = groups;
-    this.error = error;
-    if (this.open || seen() !== before) cx.notify();
+    change();
+    if (of.machine === here() && (this.open || seen() !== before)) cx.notify();
   }
 
   narrow() {
@@ -119,8 +190,10 @@ export default class Stats extends View {
 
   height() {
     if (folded()) return PAD_TOP + HEADER;
-    const rows = rowsOf(this.groups).length * (ROW + 1);
-    const groups = this.narrow() ? 0 : this.groups.length * GROUP + (this.groups.length - 1) * GAP;
+    const { groups: list } = this.now;
+    if (!list.length) return PAD_TOP + HEADER + 1 + GROUP + PAD_BOTTOM;
+    const rows = rowsOf(list).length * (ROW + 1);
+    const groups = this.narrow() ? 0 : list.length * GROUP + (list.length - 1) * GAP;
     return PAD_TOP + HEADER + 1 + groups + rows + PAD_BOTTOM;
   }
 
@@ -161,7 +234,7 @@ export default class Stats extends View {
 
   card(t, label) {
     if (label === "CPU") {
-      const { name, cores, history, peaks } = this.cpu, bands = bandsOf(cores);
+      const { name, cores, history, peaks } = this.now.cpu, bands = bandsOf(cores);
       return card(t, [
         section(t, color, { title: `${name} · ${cores.length} cores`, bands, count: bands.length, peaks,
           pct: history.at(-1), note: `top core ${clamp(Math.max(...cores))}%` }),
@@ -169,27 +242,35 @@ export default class Stats extends View {
       ]);
     }
     // A GPU's cores aren't reported, so its bands are its last readings.
-    if (this.gpus.length > 2) return card(t, this.gpus.map((g) => meter(t, color, g.name, g.history.at(-1))));
-    const seconds = Math.round((this.times.at(-1) - this.times[0]) / 1000);
-    return card(t, this.gpus.map((g) => section(t, color, { title: seconds > 0 ? `${g.name} · last ${seconds} seconds` : g.name,
+    const { gpus, times } = this.now;
+    if (gpus.length > 2) return card(t, gpus.map((g) => meter(t, color, g.name, g.history.at(-1))));
+    return card(t, gpus.map((g) => section(t, color, { title: times.length > 1 ? `${g.name} · last ${span(times.at(-1) - times[0])}` : g.name,
       bands: g.history, count: RECENT, peaks: [], pct: g.history.at(-1), note: "" })));
   }
 
   group(t, g) {
+    const { error } = this.now;
     return v_flex().gap(1)
-      .child(h_flex().id(`group-${g.name}`).h(GROUP).px(10).gap(6).items_center().tooltip(this.error ?? g.tip)
+      .child(h_flex().id(`group-${g.name}`).h(GROUP).px(10).gap(6).items_center().tooltip(error ?? g.tip)
         .child(div().text_size(12).text_color(t.foreground).child(g.name))
         .when(g.badge !== null, (el) => el.child(div().px(5).rounded(4).bg(t.hover).text_size(10).text_color(t.dim).child(g.badge)))
         .child(div().flex_1())
-        .when(this.error !== null, (el) => el.child(div().text_size(11).font_bold().text_color(t.dim).child("!")))
-        .when(this.error === null && !g.rows.length, (el) => el.child(div().text_size(11).text_color(t.dim).child("…"))))
+        .when(error !== null, (el) => el.child(div().text_size(11).font_bold().text_color(t.dim).child("!"))))
       .children(g.rows.map((r) => this.row(t, r)));
+  }
+
+  // In place of the rows until there is a reading.
+  message(t) {
+    const text = this.now.error ?? "Measuring…", narrow = this.narrow();
+    return h_flex().id("stats-message").h(GROUP).px(narrow ? 0 : 10).items_center().tooltip(text)
+      .when(narrow, (el) => el.justify_center())
+      .child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(narrow ? (this.now.error ? "!" : "…") : text));
   }
 
   // On the rail there is only room for a label over a thin bar.
   railRow(t, r) {
     return this.withCard(t, r, v_flex().id(`stat-${r.label}`).h(ROW).px(6).gap(2).justify_center()
-      .when(!r.card, (el) => el.tooltip(this.error ?? `${r.label} ${r.pct ?? "—"}% · ${r.tip}`))
+      .when(!r.card, (el) => el.tooltip(this.now.error ?? `${r.label} ${r.pct ?? "—"}% · ${r.tip}`))
       .child(div().text_size(9).line_height(10).truncate().text_color(t.dim).child(r.label === "Memory" ? "MEM" : r.label))
       .child(this.bar(t, r.pct, 3)));
   }
@@ -200,17 +281,19 @@ export default class Stats extends View {
       .px(narrow ? 0 : 10).gap(narrow ? 2 : 8).when(narrow, (el) => el.justify_center())
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click(() => setShared(FOLDED_KEY, !shut))
-      .when(!narrow, (el) => el.child(div().flex_1().min_w(0).truncate().child("Computer")))
+      .when(!narrow, (el) => el.child(div().flex_1().min_w(0).truncate().child(this.now.machine ?? "Computer")))
       // The dot an agent list uses for an agent that needs you, in red.
-      .when(shut && near(this.groups), (el) => el.child(div().size(7).mx(3).flex_none().rounded(4).bg(t.ansi1)))
+      .when(shut && near(this.now.groups), (el) => el.child(div().size(7).mx(3).flex_none().rounded(4).bg(t.ansi1)))
       .child(svg(`mods/${MOD}/chevron-${shut ? "right" : "down"}.svg`).size(11).flex_none());
   }
 
   body(t) {
+    const { groups, error, stale } = this.now;
+    if (!groups.length) return this.message(t);
     const rows = this.narrow()
-      ? v_flex().gap(1).children(rowsOf(this.groups).map((r) => this.railRow(t, r)))
-      : v_flex().gap(GAP).children(this.groups.map((g) => this.group(t, g)));
-    return rows.pb(PAD_BOTTOM).when(this.error !== null, (el) => el.opacity(0.55));
+      ? v_flex().gap(1).children(rowsOf(groups).map((r) => this.railRow(t, r)))
+      : v_flex().gap(GAP).children(groups.map((g) => this.group(t, g)));
+    return rows.pb(PAD_BOTTOM).when(stale || error !== null, (el) => el.opacity(0.55));
   }
 
   render() {
