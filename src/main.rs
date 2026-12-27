@@ -1,8 +1,8 @@
 //! `sample` prints one JSON reading for the mod; `install` / `uninstall` put
 //! the mod in the Herdr desktop app's sidebar and take it out again.
 
-#[cfg(not(any(windows, target_os = "linux")))]
-compile_error!("herdr-stats can read the load of Windows and Linux only");
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+compile_error!("herdr-stats can read the load of Windows, Linux and macOS only");
 
 mod install;
 mod layout;

@@ -1,7 +1,7 @@
 # herdr-stats
 
 CPU, memory, GPU and disk use as horizontal bars in the left sidebar of the
-[Herdr desktop app](https://github.com/herdrdev/herdr-app) on Windows and Linux.
+[Herdr desktop app](https://github.com/herdrdev/herdr-app) on Windows, Linux and macOS.
 
 ```
 Computer                         v
@@ -21,7 +21,7 @@ D:      ░░░░░░░░░░░░    0%   2.5 GB
   with each graphics card's last readings. The GPU bar is the busiest card, and a core is as busy as its busiest thread.
 - Click the header to fold the panel. Folded, a red dot means something is at 75% or more.
 - Disk bars show space used, one per fixed drive. On Linux that is each built-in disk, by where it is mounted;
-  removable and network drives, `/boot` and read-only images are left out.
+  removable and network drives, `/boot` and read-only images are left out. On a Mac it is the built-in disk.
 - With the sidebar folded to a rail, each row shrinks to a label over a thin bar.
 
 The look follows [claude-usage](https://github.com/victor-falcon/herdr-mods/tree/main/claude-usage)
@@ -37,7 +37,7 @@ cargo build --release
 .\target\release\herdr-stats.exe install
 ```
 
-On Linux, that is `./target/release/herdr-stats install`.
+On Linux and macOS, that is `./target/release/herdr-stats install`.
 
 Herdr rewrites the layouts it ships on every start, so `install` clones the one
 you are using (`main` becomes `main-stats`), switches to the clone and adds the
@@ -65,3 +65,5 @@ Each system has its own reader in `src/stats/`:
   and `statvfs`. NVIDIA GPUs come from `nvidia-smi`, which is part of NVIDIA's driver, and AMD ones from the `amdgpu`
   driver's `gpu_busy_percent`. Intel GPUs, and cards on the `nouveau` or `radeon` drivers, are not read. A GPU that is
   powered down is left asleep and shown at 0%.
+- **macOS:** CPU and its cores come from `host_processor_info`, memory from `host_statistics64` (counted as Activity
+  Monitor does), the disk from `statfs`. GPU comes from `ioreg`, which has it for Apple silicon and most Intel Macs.

@@ -49,8 +49,11 @@ pub fn install() -> Result<()> {
     let exe = env::current_exe()?;
     let installed = folder.join(EXE);
     if fs::canonicalize(&exe)? != fs::canonicalize(&installed).unwrap_or_default() {
-        // The mod runs the installed copy for a second at a time, and it is locked meanwhile.
-        retry(|| fs::copy(&exe, &installed).map(drop))?;
+        // The mod runs the installed copy for a second at a time. Windows locks it meanwhile, and macOS kills
+        // a program whose file is written over, so a new one takes its place.
+        let new = folder.join(format!("{EXE}.new"));
+        fs::copy(&exe, &new)?;
+        retry(|| fs::rename(&new, &installed))?;
     }
     for (name, text) in FILES {
         fs::write(folder.join(name), text.replace(WINDOWS_EXE, EXE))?;
@@ -117,14 +120,19 @@ struct App {
 impl App {
     fn find() -> Result<Self> {
         // Where Herdr's own installers put it.
+        let home = env::home_dir().unwrap_or_default();
         let usual = if cfg!(windows) {
-            env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Programs\herdr-app\herdr-app.exe"))
+            let programs = env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
+            vec![programs.join(r"Programs\herdr-app\herdr-app.exe")]
+        } else if cfg!(target_os = "macos") {
+            let app = "Applications/Herdr.app/Contents/MacOS/Herdr";
+            vec![home.join(".local/bin/herdr-app"), home.join(app), Path::new("/").join(app)]
         } else {
-            env::home_dir().map(|d| d.join(".local/bin/herdr-app"))
+            vec![home.join(".local/bin/herdr-app")]
         };
         let bin = env::var_os("HERDR_APP_BIN")
             .map(PathBuf::from)
-            .or(usual.filter(|p| p.exists()))
+            .or_else(|| usual.into_iter().find(|p| p.is_absolute() && p.exists()))
             .unwrap_or_else(|| format!("herdr-app{}", env::consts::EXE_SUFFIX).into());
         Ok(Self { bin, home: app_home()? })
     }
