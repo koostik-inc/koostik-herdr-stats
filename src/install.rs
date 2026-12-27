@@ -25,7 +25,9 @@ const FILES: [(&str, &str); 6] = [
     ("mod.json", include_str!("../mod/mod.json")),
     ("pulse.svg", include_str!("../mod/pulse.svg")),
 ];
-const EXE: &str = "herdr-stats.exe";
+/// What `main.js` runs on Windows. Elsewhere `EXE` is written in its place.
+const WINDOWS_EXE: &str = "herdr-stats.exe";
+const EXE: &str = if cfg!(windows) { WINDOWS_EXE } else { "herdr-stats" };
 /// Herdr rewrites these on every start, so they are cloned rather than edited.
 const SHIPPED: [&str; 3] = ["main", "terminals", "win98"];
 
@@ -47,11 +49,11 @@ pub fn install() -> Result<()> {
     let exe = env::current_exe()?;
     let installed = folder.join(EXE);
     if fs::canonicalize(&exe)? != fs::canonicalize(&installed).unwrap_or_default() {
-        // The mod runs the installed copy for a second at a time, and Windows locks it meanwhile.
+        // The mod runs the installed copy for a second at a time, and it is locked meanwhile.
         retry(|| fs::copy(&exe, &installed).map(drop))?;
     }
     for (name, text) in FILES {
-        fs::write(folder.join(name), text)?;
+        fs::write(folder.join(name), text.replace(WINDOWS_EXE, EXE))?;
     }
 
     if target != shown {
@@ -100,7 +102,7 @@ pub fn uninstall() -> Result<()> {
     let folder = home.join("mods").join(MOD);
     if folder.exists() {
         retry(|| fs::remove_dir_all(&folder))
-            .map_err(|e| format!("Could not delete {}: {e}. Run uninstall from another copy of herdr-stats.exe.", folder.display()))?;
+            .map_err(|e| format!("Could not delete {}: {e}. Run uninstall from another copy of {EXE}.", folder.display()))?;
         println!("Deleted {}", folder.display());
     }
     Ok(())
@@ -114,11 +116,16 @@ struct App {
 
 impl App {
     fn find() -> Result<Self> {
-        let usual = env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Programs\herdr-app\herdr-app.exe"));
+        // Where Herdr's own installers put it.
+        let usual = if cfg!(windows) {
+            env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Programs\herdr-app\herdr-app.exe"))
+        } else {
+            env::home_dir().map(|d| d.join(".local/bin/herdr-app"))
+        };
         let bin = env::var_os("HERDR_APP_BIN")
             .map(PathBuf::from)
             .or(usual.filter(|p| p.exists()))
-            .unwrap_or_else(|| "herdr-app.exe".into());
+            .unwrap_or_else(|| format!("herdr-app{}", env::consts::EXE_SUFFIX).into());
         Ok(Self { bin, home: app_home()? })
     }
 

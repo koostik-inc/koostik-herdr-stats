@@ -1,4 +1,5 @@
 // View only: every number comes from herdr-stats.exe, installed beside this file.
+// The installer changes that name to suit the system.
 // The panel's look follows claude-usage by Víctor Falcón (MIT, see THIRD-PARTY.txt in the repo).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, HoverCard } from "gpui-base";
@@ -25,6 +26,9 @@ const percent = (used, total) => (total > 0 ? (used / total) * 100 : 0);
 
 const clamp = (pct) => Math.round(Math.max(0, Math.min(100, pct)));
 
+// `C:`, `/` or `/home` as they are, and `/mnt/data` as `data`, for which there is room.
+const diskLabel = (name) => (name.lastIndexOf("/") > 0 ? name.slice(name.lastIndexOf("/") + 1) : name);
+
 // A row with `card` shows one on hover, so it has no tip.
 function toGroups({ cpu, cores, mem, gpus, disks }) {
   const gpu = gpus.length ? clamp(Math.max(...gpus.map((g) => g.pct))) : null;
@@ -36,10 +40,10 @@ function toGroups({ cpu, cores, mem, gpus, disks }) {
     { name: "System", badge: size(mem.total), tip: "Processor, memory and graphics", rows: [
       { label: "CPU", pct: clamp(cpu), note: "", card: cores.length > 0, tip: "Processor use" },
       space("Memory", "Memory", mem),
-      { label: "GPU", pct: gpu, note: "", card: gpus.length > 0, tip: "No GPU counters on this computer" },
+      { label: "GPU", pct: gpu, note: "", card: gpus.length > 0, tip: "No GPU reading on this computer" },
     ] },
     { name: "Disks", badge: size(disks.reduce((sum, d) => sum + d.total, 0)), tip: "Space used on each drive",
-      rows: disks.map((d) => space(d.name, `Disk ${d.name.replace(":", "")}`, d)) },
+      rows: disks.map((d) => space(diskLabel(d.name), `Disk ${d.name.replace(":", "")}`, d)) },
   ].filter((g) => g.rows.length);
 }
 

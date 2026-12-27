@@ -1,7 +1,7 @@
 # herdr-stats
 
 CPU, memory, GPU and disk use as horizontal bars in the left sidebar of the
-[Herdr desktop app](https://github.com/herdrdev/herdr-app) on Windows.
+[Herdr desktop app](https://github.com/herdrdev/herdr-app) on Windows and Linux.
 
 ```
 Computer                         v
@@ -20,7 +20,8 @@ D:      ░░░░░░░░░░░░    0%   2.5 GB
 - Rest the pointer on CPU for a card with its name, an equalizer band for each core and the recent past, or on GPU for one
   with each graphics card's last readings. The GPU bar is the busiest card, and a core is as busy as its busiest thread.
 - Click the header to fold the panel. Folded, a red dot means something is at 75% or more.
-- Disk bars show space used, one per fixed drive.
+- Disk bars show space used, one per fixed drive. On Linux that is each built-in disk, by where it is mounted;
+  removable and network drives, `/boot` and read-only images are left out.
 - With the sidebar folded to a rail, each row shrinks to a label over a thin bar.
 
 The look follows [claude-usage](https://github.com/victor-falcon/herdr-mods/tree/main/claude-usage)
@@ -36,12 +37,14 @@ cargo build --release
 .\target\release\herdr-stats.exe install
 ```
 
+On Linux, that is `./target/release/herdr-stats install`.
+
 Herdr rewrites the layouts it ships on every start, so `install` clones the one
 you are using (`main` becomes `main-stats`), switches to the clone and adds the
 bars above the sidebar's footer. A layout of your own is edited in place.
 Run `install` again after rebuilding to update.
 
-To remove the bars, run `.\target\release\herdr-stats.exe uninstall`. The cloned
+To remove the bars, run the same program with `uninstall`. The cloned
 layout stays, in case you have changed it; `ctrl-shift-l` switches layouts.
 
 ## How it works
@@ -52,8 +55,13 @@ The app only loads JavaScript mods, so there are two parts:
   `install` and `uninstall` manage the app's files.
 - `mod/`: the view, embedded in the program. It runs `sample` and draws the bars.
 
-CPU comes from `GetSystemTimes`, its cores from the `Processor Information` counters, memory from `GlobalMemoryStatusEx`, disks from
-`GetDiskFreeSpaceExW`. GPU comes from the `GPU Engine` performance counters
-that Task Manager reads, so NVIDIA, AMD and Intel all work. It shows the busiest
-engine of the busiest GPU. DXGI gives the GPUs' names and tells real ones from
-Windows' software renderer, which is left out.
+Each system has its own reader in `src/stats/`:
+
+- **Windows:** CPU comes from `GetSystemTimes`, its cores from the `Processor Information` counters, memory from
+  `GlobalMemoryStatusEx`, disks from `GetDiskFreeSpaceExW`. GPU comes from the `GPU Engine` performance counters that
+  Task Manager reads, so NVIDIA, AMD and Intel all work. It shows the busiest engine of the busiest GPU. DXGI gives the
+  GPUs' names and tells real ones from Windows' software renderer, which is left out.
+- **Linux:** CPU and its cores come from `/proc/stat`, memory from `/proc/meminfo`, disks from `/proc/self/mountinfo`
+  and `statvfs`. NVIDIA GPUs come from `nvidia-smi`, which is part of NVIDIA's driver, and AMD ones from the `amdgpu`
+  driver's `gpu_busy_percent`. Intel GPUs, and cards on the `nouveau` or `radeon` drivers, are not read. A GPU that is
+  powered down is left asleep and shown at 0%.
