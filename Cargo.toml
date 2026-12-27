@@ -1,0 +1,26 @@
+[package]
+name = "herdr-stats"
+version = "0.1.0"
+edition = "2024"
+description = "CPU, memory, GPU and disk bars for the Herdr desktop app's sidebar (Windows)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(windows)'.dependencies]
+# DXGI is COM, which windows-sys leaves out.
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Performance",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
