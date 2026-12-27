@@ -258,10 +258,10 @@ export default class Stats extends View {
     // A GPU's cores aren't reported, so its bands are its last readings.
     const { gpus, busiest, times } = this.now;
     if (gpus.length > 2) {
-      const same = gpus.every((g) => g.name === gpus[0].name);
       return card(t, [
-        title(t, `${same ? `${gpus[0].name} · ` : ""}${gpus.length} GPUs`),
-        ...gpus.map((g, i) => meter(t, color, same ? `GPU ${i + 1}` : g.name, g.history.at(-1))),
+        title(t, `${gpus.length} GPUs`),
+        // The number first, so a long name can't cut it off.
+        ...gpus.map((g, i) => meter(t, color, `GPU ${i + 1} · ${g.name}`, g.history.at(-1))),
         strip(t, color, busiest),
       ]);
     }
