@@ -23,11 +23,21 @@ pub struct Reading {
     cpu_name: String,
     /// Percent, 0 to 100.
     cpu: f64,
-    /// Percent for each physical core.
+    /// Percent for each physical core, one processor's after another's.
     cores: Vec<f64>,
+    processors: Vec<Processor>,
     mem: Space,
     gpus: Vec<Gpu>,
     disks: Vec<Disk>,
+}
+
+/// A physical processor, of which servers and some workstations have two or more.
+#[derive(Serialize)]
+struct Processor {
+    /// Percent, 0 to 100.
+    pct: f64,
+    /// How many of the reading's cores are its own.
+    cores: usize,
 }
 
 #[derive(Serialize)]
@@ -84,6 +94,39 @@ fn host_name() -> String {
     short_host_name(&String::from_utf8_lossy(&name[..end]))
 }
 
+/// Sorts threads, each given as (processor, core, percent), into cores and processors.
+/// A core is as busy as its busiest thread, so one flat-out thread shows as a full core.
+fn cores<P: PartialEq, C: PartialEq>(threads: impl IntoIterator<Item = (P, C, f64)>) -> (Vec<f64>, Vec<Processor>) {
+    struct Found<P, C> {
+        processor: P,
+        sum: f64,
+        threads: usize,
+        cores: Vec<(C, f64)>,
+    }
+    let mut found: Vec<Found<P, C>> = vec![];
+    for (processor, core, pct) in threads {
+        let at = found.iter().position(|p| p.processor == processor).unwrap_or_else(|| {
+            found.push(Found { processor, sum: 0.0, threads: 0, cores: vec![] });
+            found.len() - 1
+        });
+        let own = &mut found[at];
+        own.sum += pct;
+        own.threads += 1;
+        match own.cores.iter_mut().find(|(name, _)| *name == core) {
+            Some((_, busiest)) => *busiest = busiest.max(pct),
+            None => own.cores.push((core, pct)),
+        }
+    }
+    let mut processors: Vec<Processor> =
+        found.iter().map(|p| Processor { pct: p.sum / p.threads as f64, cores: p.cores.len() }).collect();
+    // Virtual machines often have a processor for every core, which says nothing about the real ones.
+    if processors.len() > 1 && processors.iter().all(|p| p.cores == 1) {
+        let pct = processors.iter().map(|p| p.pct).sum::<f64>() / processors.len() as f64;
+        processors = vec![Processor { pct, cores: processors.len() }];
+    }
+    (found.into_iter().flat_map(|p| p.cores).map(|(_, pct)| pct).collect(), processors)
+}
+
 /// Without the trademarks, core count, clock and built-in graphics that makers add.
 fn short_cpu_name(name: &str) -> String {
     let name = name.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
@@ -123,6 +166,19 @@ mod tests {
     }
 
     #[test]
+    fn threads_are_sorted_into_cores_and_processors() {
+        let sorted = |threads: &[(u32, u32, f64)]| {
+            let (cores, processors) = cores(threads.iter().copied());
+            (cores, processors.iter().map(|p| (p.pct, p.cores)).collect::<Vec<_>>())
+        };
+        // Many servers number their threads by turns: one on the first processor, one on the second.
+        let two = [(0, 0, 10.0), (1, 0, 80.0), (0, 1, 30.0), (1, 1, 0.0), (0, 0, 50.0), (1, 0, 100.0), (0, 1, 30.0), (1, 1, 20.0)];
+        assert_eq!(sorted(&two), (vec![50.0, 30.0, 100.0, 20.0], vec![(30.0, 2), (50.0, 2)]));
+        assert_eq!(sorted(&[(0, 0, 10.0), (1, 0, 30.0)]), (vec![10.0, 30.0], vec![(20.0, 2)]));
+        assert_eq!(sorted(&[]), (vec![], vec![]));
+    }
+
+    #[test]
     fn host_names_lose_their_domain() {
         for (full, short) in [("studio.local", "studio"), ("dev-pc", "dev-pc"), ("", "")] {
             assert_eq!(short_host_name(full), short);
@@ -136,6 +192,8 @@ mod tests {
         assert!((0.0..=100.0).contains(&r.cpu));
         let threads: usize = std::thread::available_parallelism().unwrap().into();
         assert!(!r.cores.is_empty() && r.cores.len() <= threads);
+        assert_eq!(r.processors.iter().map(|p| p.cores).sum::<usize>(), r.cores.len());
+        assert!(r.processors.iter().all(|p| (0.0..=100.0).contains(&p.pct)));
         assert!(r.mem.used > 0 && r.mem.used < r.mem.total);
         assert!(r.disks.iter().any(|d| d.name == if cfg!(windows) { "C:" } else { "/" }));
         assert!(r.disks.iter().all(|d| d.space.used <= d.space.total));

@@ -4,7 +4,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, HoverCard } from "gpui-base";
 import { appHome, checking, exec, layout, machines, run, setShared, shared, spaces, theme, window } from "herdr";
-import { HISTORY, RECENT, bandsOf, card, meter, nextPeaks, section, strip } from "./card.js";
+import { HISTORY, RECENT, bandsOf, card, meter, nextPeaks, section, strip, title } from "./card.js";
 
 const MOD = "koostik-stats";
 const FOLDED_KEY = `${MOD}.folded`;
@@ -46,8 +46,9 @@ const unread = (machine) => ({
   error: null,
   stale: true, // shown again, but not measured again yet
   remote: null, // which of REMOTE works there
-  cpu: { name: "CPU", cores: [], history: [], peaks: [] },
+  cpu: { name: "CPU", history: [], processors: [] }, // processors: { cores, pct, peaks }
   gpus: [], // { name, history }
+  busiest: [], // the busiest GPU's load, reading by reading
   times: [], // when each of the last RECENT readings came
 });
 
@@ -168,10 +169,15 @@ export default class Stats extends View {
   }
 
   // What the cards draw. Kept up while they are closed, so they open with a past.
-  record(of, { cpu_name, cpu, cores, gpus }) {
+  record(of, { cpu_name, cpu, cores, processors = [{ pct: cpu, cores: cores.length }], gpus }) {
     const add = (list, value, max) => [...list, value].slice(-max);
     of.times = add(of.times, Date.now(), RECENT);
-    of.cpu = { name: cpu_name || "CPU", cores, history: add(of.cpu.history, clamp(cpu), HISTORY), peaks: nextPeaks(of.cpu.peaks, bandsOf(cores)) };
+    let at = 0;
+    of.cpu = { name: cpu_name || "CPU", history: add(of.cpu.history, clamp(cpu), HISTORY), processors: processors.map((p, i) => {
+      const own = cores.slice(at, at += p.cores);
+      return { cores: own, pct: clamp(p.pct), peaks: nextPeaks(of.cpu.processors[i]?.peaks ?? [], bandsOf(own)) };
+    }) };
+    if (gpus.length) of.busiest = add(of.busiest, clamp(Math.max(...gpus.map((g) => g.pct))), HISTORY);
     of.gpus = gpus.map((g, i) => {
       const before = of.gpus[i]?.name === g.name ? of.gpus[i].history : [];
       return { name: g.name, history: add(before, clamp(g.pct), RECENT) };
@@ -236,17 +242,32 @@ export default class Stats extends View {
 
   card(t, label) {
     if (label === "CPU") {
-      const { name, cores, history, peaks } = this.now.cpu, bands = bandsOf(cores);
+      const { name, history, processors } = this.now.cpu, many = processors.length > 1;
       return card(t, [
-        section(t, color, { title: `${name} · ${cores.length} cores`, bands, count: bands.length, peaks,
-          pct: history.at(-1), note: `top core ${clamp(Math.max(...cores))}%` }),
+        ...(processors.length > 2 ? [title(t, `${name} · ${processors.length} CPUs`),
+          ...processors.map((p, i) => meter(t, color, `CPU ${i + 1} · ${p.cores.length} cores`, p.pct))]
+          : processors.map((p, i) => {
+            const bands = bandsOf(p.cores);
+            // One processor's figure is the row's own.
+            return section(t, color, { title: `${name}${many ? ` · CPU ${i + 1} of ${processors.length}` : ""} · ${p.cores.length} cores`, bands, count: bands.length, peaks: p.peaks,
+              pct: many ? p.pct : history.at(-1), note: `top core ${clamp(Math.max(...p.cores))}%` });
+          })),
         strip(t, color, history),
       ]);
     }
     // A GPU's cores aren't reported, so its bands are its last readings.
-    const { gpus, times } = this.now;
-    if (gpus.length > 2) return card(t, gpus.map((g) => meter(t, color, g.name, g.history.at(-1))));
-    return card(t, gpus.map((g) => section(t, color, { title: times.length > 1 ? `${g.name} · last ${span(times.at(-1) - times[0])}` : g.name,
+    const { gpus, busiest, times } = this.now;
+    if (gpus.length > 2) {
+      const same = gpus.every((g) => g.name === gpus[0].name);
+      return card(t, [
+        title(t, `${same ? `${gpus[0].name} · ` : ""}${gpus.length} GPUs`),
+        ...gpus.map((g, i) => meter(t, color, same ? `GPU ${i + 1}` : g.name, g.history.at(-1))),
+        strip(t, color, busiest),
+      ]);
+    }
+    const which = (i) => (gpus.length > 1 ? ` · GPU ${i + 1} of ${gpus.length}` : "");
+    const past = times.length > 1 ? ` · last ${span(times.at(-1) - times[0])}` : "";
+    return card(t, gpus.map((g, i) => section(t, color, { title: `${g.name}${which(i)}${past}`,
       bands: g.history, count: RECENT, peaks: [], pct: g.history.at(-1), note: "" })));
   }
 

@@ -15,14 +15,14 @@ use windows_sys::Win32::{
         },
         Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW},
         SystemInformation::{
-            ComputerNameDnsHostname, GetComputerNameExW, GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationProcessorCore,
-            SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+            ComputerNameDnsHostname, GROUP_AFFINITY, GetComputerNameExW, GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, LOGICAL_PROCESSOR_RELATIONSHIP,
+            RelationProcessorCore, RelationProcessorPackage, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
         },
         Threading::GetSystemTimes,
     },
 };
 
-use super::{CpuTimes, Disk, Gpu, Reading, Space, short_cpu_name, short_host_name};
+use super::{CpuTimes, Disk, Gpu, Reading, Space, cores, short_cpu_name, short_host_name};
 
 const DRIVE_FIXED: u32 = 3;
 
@@ -30,13 +30,21 @@ pub fn sample(period: Duration) -> io::Result<Reading> {
     let counters = Counters::open();
     let before = CpuTimes::now()?;
     sleep(period);
-    let cpu = CpuTimes::now()?.percent_since(&before);
+    let mut cpu = CpuTimes::now()?.percent_since(&before);
     counters.collect();
+    let core_masks = masks(RelationProcessorCore);
+    let threads = threads(&masks(RelationProcessorPackage), &core_masks, &loads(Counters::values(counters.threads)));
+    // With several groups, `GetSystemTimes` may only cover this program's own.
+    if core_masks.iter().flatten().any(|&(group, _)| group > 0) && !threads.is_empty() {
+        cpu = threads.iter().map(|(.., pct)| pct).sum::<f64>() / threads.len() as f64;
+    }
+    let (cores, processors) = cores(threads);
     Ok(Reading {
         host: host_name(),
         cpu_name: short_cpu_name(&cpu_name()),
         cpu,
-        cores: cores(&core_masks(), &threads(Counters::values(counters.threads))),
+        cores,
+        processors,
         mem: memory()?,
         gpus: gpus(adapters().unwrap_or_default(), Counters::values(counters.engines)),
         disks: disks(),
@@ -189,7 +197,7 @@ impl Drop for Counters {
 }
 
 /// Instances are `group,number`, with `_Total` ones between. In numeric order.
-fn threads(instances: Vec<(String, f64)>) -> Vec<f64> {
+fn loads(instances: Vec<(String, f64)>) -> Vec<f64> {
     let mut threads: Vec<((u32, u32), f64)> = instances
         .into_iter()
         .filter_map(|(name, value)| {
@@ -201,48 +209,49 @@ fn threads(instances: Vec<(String, f64)>) -> Vec<f64> {
     threads.into_iter().map(|(_, value)| value).collect()
 }
 
-/// Each physical core's threads, as (processor group, mask).
-fn core_masks() -> Vec<(u16, usize)> {
+/// The threads of each core or processor, as (processor group, mask). More than 64 threads take several groups.
+type Masks = Vec<Vec<(u16, usize)>>;
+
+fn masks(of: LOGICAL_PROCESSOR_RELATIONSHIP) -> Masks {
     let mut bytes = 0u32;
     // SAFETY: the first call only asks for the size. The buffer is at least that big and aligned for the records,
-    // which are walked by their own sizes. A core is always in one group, so its one mask is inside its record.
+    // which are walked by their own sizes. Each holds `GroupCount` masks, one after another.
     unsafe {
-        GetLogicalProcessorInformationEx(RelationProcessorCore, null_mut(), &mut bytes);
+        GetLogicalProcessorInformationEx(of, null_mut(), &mut bytes);
         let mut buffer = vec![0u64; (bytes as usize).div_ceil(8)];
         let start = buffer.as_mut_ptr().cast::<u8>();
-        if GetLogicalProcessorInformationEx(RelationProcessorCore, start.cast(), &mut bytes) == 0 {
+        if GetLogicalProcessorInformationEx(of, start.cast(), &mut bytes) == 0 {
             return vec![];
         }
         let mut masks = vec![];
         let mut at = 0;
         while at < bytes as usize {
             let record = start.add(at).cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>();
-            let mask = (*record).Anonymous.Processor.GroupMask[0];
-            masks.push((mask.Group, mask.Mask));
+            let count = (*record).Anonymous.Processor.GroupCount as usize;
+            let first = (&raw const (*record).Anonymous.Processor.GroupMask).cast::<GROUP_AFFINITY>();
+            masks.push((0..count).map(|i| ((*first.add(i)).Group, (*first.add(i)).Mask)).collect());
             at += (*record).Size as usize;
         }
         masks
     }
 }
 
-/// A core is as busy as its busiest thread, so one flat-out thread shows as a full core.
-fn cores(masks: &[(u16, usize)], threads: &[f64]) -> Vec<f64> {
-    let mut owners: Vec<(u16, u32, usize)> = masks
-        .iter()
-        .enumerate()
-        .flat_map(|(core, &(group, mask))| {
-            (0..usize::BITS).filter(move |bit| mask & (1 << bit) != 0).map(move |bit| (group, bit, core))
-        })
-        .collect();
-    if owners.len() != threads.len() {
+/// Each thread's processor, core and load. None if the loads aren't those of the cores' threads.
+fn threads(processors: &Masks, cores: &Masks, loads: &[f64]) -> Vec<(usize, usize, f64)> {
+    let mut places: Vec<(u16, u32, usize)> = vec![];
+    for (core, masks) in cores.iter().enumerate() {
+        for &(group, mask) in masks {
+            places.extend((0..usize::BITS).filter(|bit| mask & (1 << bit) != 0).map(|bit| (group, bit, core)));
+        }
+    }
+    if places.len() != loads.len() {
         return vec![];
     }
-    owners.sort_unstable();
-    let mut cores = vec![0.0f64; masks.len()];
-    for ((_, _, core), value) in owners.into_iter().zip(threads) {
-        cores[core] = cores[core].max(*value);
-    }
-    cores
+    places.sort_unstable();
+    let processor = |group: u16, bit: u32| {
+        processors.iter().position(|p| p.iter().any(|&(g, mask)| g == group && mask & (1usize << bit) != 0))
+    };
+    places.into_iter().zip(loads).map(|((group, bit, core), pct)| (processor(group, bit).unwrap_or(0), core, *pct)).collect()
 }
 
 struct Adapter {
@@ -310,16 +319,18 @@ mod tests {
 
     #[test]
     fn threads_come_in_numeric_order_without_totals() {
-        let of = |list: &[(&str, f64)]| threads(list.iter().map(|(n, v)| (n.to_string(), *v)).collect());
+        let of = |list: &[(&str, f64)]| loads(list.iter().map(|(n, v)| (n.to_string(), *v)).collect());
         let got = of(&[("0,10", 3.0), ("0,2", 2.0), ("0,_Total", 9.0), ("1,0", 4.0), ("_Total", 9.0), ("0,0", 1.0)]);
         assert_eq!(got, [1.0, 2.0, 3.0, 4.0]);
     }
 
     #[test]
-    fn a_core_is_as_busy_as_its_busiest_thread() {
-        let masks = [(0, 0b0011), (0, 0b0100), (1, 0b0011)];
-        assert_eq!(cores(&masks, &[10.0, 90.0, 20.0, 5.0, 1.0]), [90.0, 20.0, 5.0]);
-        assert!(cores(&masks, &[10.0]).is_empty());
+    fn threads_find_their_core_and_processor() {
+        let cores = vec![vec![(0, 0b0011)], vec![(0, 0b0100)], vec![(1, 0b0011)]];
+        let processors = vec![vec![(0, 0b0011)], vec![(0, 0b0100), (1, 0b0011)]];
+        let got = threads(&processors, &cores, &[10.0, 90.0, 20.0, 5.0, 1.0]);
+        assert_eq!(got, [(0, 0, 10.0), (0, 0, 90.0), (1, 1, 20.0), (1, 2, 5.0), (1, 2, 1.0)]);
+        assert!(threads(&processors, &cores, &[10.0]).is_empty());
     }
 
     #[test]

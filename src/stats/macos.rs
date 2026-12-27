@@ -2,7 +2,7 @@
 
 use std::{ffi::CStr, io, mem::size_of, process::Command, ptr::null_mut, thread::sleep, time::Duration};
 
-use super::{CpuTimes, Disk, Gpu, Reading, Space, host_name, short_cpu_name};
+use super::{CpuTimes, Disk, Gpu, Reading, Space, cores, host_name, short_cpu_name};
 
 pub fn sample(period: Duration) -> io::Result<Reading> {
     let before = threads()?;
@@ -12,12 +12,14 @@ pub fn sample(period: Duration) -> io::Result<Reading> {
     // Hyperthreads of a core, on Intel Macs, are numbered next to each other.
     let physical = number(c"hw.physicalcpu").unwrap_or(0) as usize;
     let per_core = busy.len().checked_div(physical).unwrap_or(1).max(1);
+    // All one processor: no Mac since the 2012 Mac Pro has had two.
+    let (cores, processors) = cores(busy.iter().enumerate().map(|(thread, pct)| ((), thread / per_core, *pct)));
     Ok(Reading {
         host: host_name(),
         cpu_name: short_cpu_name(&text(c"machdep.cpu.brand_string").unwrap_or_default()),
         cpu: sum(&after).percent_since(&sum(&before)),
-        // A core is as busy as its busiest thread, so one flat-out thread shows as a full core.
-        cores: busy.chunks(per_core).map(|core| core.iter().copied().fold(0.0, f64::max)).collect(),
+        cores,
+        processors,
         mem: memory()?,
         gpus: gpus(),
         disks: disk().into_iter().collect(),

@@ -4,6 +4,10 @@ A quiet panel at the bottom of Herdr's left sidebar that shows how hard the comp
 
 ![Computer stats](preview.png)
 
+With the CPU card open, drawn by the mod's own code with example numbers:
+
+![The panel with the CPU card open](preview-cpu.png)
+
 ## What you see
 
 A block in the `sidebar` column, directly above `sidebar-footer`, as wide as the sidebar and exactly as tall as its content. All colors come from the theme by name, so it suits any theme. Text is the app's own font. The panel has 8px side padding, 6px above and 4px below.
@@ -24,8 +28,12 @@ Sizes are in units of 1024: one decimal below 100 GB, none above, and TB with on
 
 **The cards** open to the right of the sidebar, vertically centered on the row: 480px wide, 16px padding, radius 10, `popover` background, 1px `border`, medium shadow, 12px left clearance.
 
-- **CPU**: a title line (pulse icon, `AMD RYZEN THREADRIPPER 2950X · 16 CORES` in 10.5px semibold capitals, a hairline to the edge). Below it an equalizer with one band per physical core: 16 segments of 5px with 2px gaps, green for the lowest 10, yellow for the next 4, red for the top 2, unlit ones in faint `border`, and a faint peak segment above each band. To its right the percentage in 30px JetBrains Mono, `% busy`, and `top core 42%`. Under both, a 28px strip of 3px columns: the last 112 readings, oldest first. Above 24 cores, neighbors share a band, averaged.
-- **GPU**: the same title and equalizer for each GPU, but the bands are its last 20 readings, since no system reports the load of a GPU's own cores. The title ends in how long they span, such as `· last 42 seconds`. With more than two GPUs, each is one 22px line instead: name, a 22-segment meter, percentage.
+- **CPU**: a title line (pulse icon, `AMD RYZEN THREADRIPPER 2950X · 16 CORES` in 10.5px semibold capitals, a hairline to the edge). Below it an equalizer with one band per physical core: 16 segments of 5px with 2px gaps, green for the lowest 10, yellow for the next 4, red for the top 2, unlit ones in faint `border`, and a faint peak segment above each band. To its right the percentage in 30px JetBrains Mono, `% busy`, and `top core 42%`. Under both, a 28px strip of 3px columns: the last 112 readings, oldest first. Above 48 cores, neighbors share a band, which shows the busiest of them. With two processors each has its own title (`· CPU 1 OF 2 · 32 CORES`), equalizer and percentage, over one strip for both. With more, there is one title (`· 4 CPUS`) and a 22px line for each: `CPU 1 · 16 cores`, a 22-segment meter, percentage.
+- **GPU**: the same title and equalizer for each GPU, but the bands are its last 20 readings, since no system reports the load of a GPU's own cores. The title ends in how long they span, such as `· last 42 seconds`. With two GPUs, each title also says `· GPU 1 OF 2`. With more, there is one title and a line for each, as for processors, over a strip of the busiest GPU's last 112 readings. The lines are `GPU 1`, `GPU 2` when all are the same model, and the models' names otherwise.
+
+![Left, the CPU card with two processors. Right, the GPU card with four GPUs](preview-multi.png)
+
+*Left: two processors. Right: four GPUs. Drawn by the mod's own code with example numbers.*
 
 ## How it behaves
 
@@ -63,7 +71,7 @@ From `herdr` it uses `appHome`, `checking`, `exec`, `layout`, `machines`, `run`,
 
 ```json
 {"host":"studio","cpu_name":"AMD Ryzen Threadripper 2950X","cpu":3.6,"cores":[1.8,26.7],
- "mem":{"used":16320875725,"total":137304055808},"gpus":[{"name":"NVIDIA GeForce RTX 3090","pct":3.0}],
+ "processors":[{"pct":3.6,"cores":2}], "mem":{"used":16320875725,"total":137304055808},"gpus":[{"name":"NVIDIA GeForce RTX 3090","pct":3.0}],
  "disks":[{"name":"C:","used":165854552064,"total":998955282432}]}
 ```
 
@@ -71,11 +79,12 @@ From `herdr` it uses `appHome`, `checking`, `exec`, `layout`, `machines`, `run`,
 |---|---|---|---|
 | CPU | `GetSystemTimes` | `/proc/stat` | `host_processor_info` |
 | Cores | `Processor Information` counters, grouped with `GetLogicalProcessorInformationEx` | `/proc/stat`, grouped by `thread_siblings_list` | `host_processor_info`, grouped by `hw.physicalcpu` |
+| Processors | `RelationProcessorPackage` | `physical_package_id` | always one |
 | Memory | `GlobalMemoryStatusEx` | `MemTotal` less `MemAvailable` | `host_statistics64`: app, wired and compressed |
 | GPU | `GPU Engine` counters, names from DXGI | `nvidia-smi`; `gpu_busy_percent` for `amdgpu` | `Device Utilization %` from `ioreg` |
 | Disks | fixed drives, `GetDiskFreeSpaceExW` | `/proc/self/mountinfo` and `statvfs` | `statfs` of `/` |
 
-A core is as busy as its busiest thread. The GPU row is the busiest GPU, and on Windows a GPU is as busy as its busiest engine, summed over processes.
+A core is as busy as its busiest thread. `cores` lists one processor's after another's, and each entry of `processors` says how many are its own. The GPU row is the busiest GPU, and on Windows a GPU is as busy as its busiest engine, summed over processes.
 
 **Installing this build.** With Herdr open, run `cargo run --release -- install` in this folder. It copies the mod and the sampler, clones the shown layout if it is one Herdr ships (`main` becomes `main-stats`), adds the block and switches to it. `uninstall` takes the block and the mod out again. To do it by hand: `cargo build --release`, copy `mods/koostik-stats/` to Herdr's `mods/`, put the built program inside it, and add the block above. On Linux and macOS also change `herdr-stats.exe` to `herdr-stats` in the copied `main.js`.
 
@@ -89,12 +98,14 @@ A core is as busy as its busiest thread. The GPU row is the busiest GPU, and on 
 - **Drawing can't start work, and `cx` can't be kept.** A 250ms timer started in `init` compares the selected space's machine with the one being measured. Number each polling loop, or the old one keeps running after a switch, and a late answer must land in its own machine's record.
 - **The block doesn't size itself.** Work the height out from fixed row sizes and call `layout.resize` only when it differs, or it loops.
 - **Load is a difference between two readings.** CPU times and Windows' counters need one at each end of the period. A single one gives nonsense or zero.
+- **Virtual machines often report a processor for every core.** When each has just one core, treat them all as one.
+- **Windows puts more than 64 threads in several groups**, and `GetSystemTimes` may cover only one. Average the threads then.
 - **Windows counts its software renderer as a GPU.** Leave out DXGI adapters flagged as software.
 - **On Linux, reading a sleeping laptop GPU wakes it.** Check `power/runtime_status` first and show 0%.
 - **On Linux, one disk can be mounted many times** (btrfs, bind mounts). List each once, at its shortest path, without loop devices, `/boot` or removable drives.
 - **Replacing the sampler while it runs:** Windows locks the file, and macOS kills a program whose file is overwritten. Copy beside it, then rename.
 - **Other machines** need the mod installed too, in Herdr's usual folder. Commands there start in the home folder without a shell, and the system isn't known, so try `sh` and then `cmd`. Exit code 127 means not installed.
-- **Limits:** Intel GPUs on Linux, and NVIDIA cards on `nouveau`, aren't read. macOS shows only the built-in disk, Windows only drives with a letter. AMD on Linux was tested with simulated files, not a real card, and Intel Macs only by compiling. The panel hasn't been seen in Herdr on a Linux desktop.
+- **Limits:** Intel GPUs on Linux, and NVIDIA cards on `nouveau`, aren't read. macOS shows only the built-in disk, Windows only drives with a letter. Several processors or GPUs were tested only with simulated readings. AMD on Linux was tested with simulated files, not a real card, and Intel Macs only by compiling. The panel hasn't been seen in Herdr on a Linux desktop.
 - It assumes a layout with a column whose id is `sidebar`. The installer refuses one without it.
 
 ## Done when

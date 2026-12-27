@@ -8,7 +8,7 @@ const MONO = "JetBrains Mono"; // ships with Herdr
 const WIDTH = 480, PAD = 16, INNER = WIDTH - PAD * 2;
 const SEGMENTS = 16, SEG_H = 5, SEG_GAP = 2;
 const WARN_SEG = 10, HOT_SEG = 14; // where a band turns yellow and red
-const MAX_BANDS = 24; // more cores than this share bands
+const MAX_BANDS = 48; // more cores than this share bands, which then show their busiest
 const PEAK_HOLD = 2; // readings a peak holds before it falls
 const NUMBER_W = 78;
 const METER_SEGMENTS = 22;
@@ -22,10 +22,7 @@ const litOf = (pct, segments) => Math.round((Math.max(0, Math.min(100, pct)) / 1
 export function bandsOf(cores) {
   const per = Math.ceil(cores.length / MAX_BANDS);
   const bands = [];
-  for (let i = 0; i < cores.length; i += per) {
-    const group = cores.slice(i, i + per);
-    bands.push(group.reduce((a, b) => a + b, 0) / group.length);
-  }
+  for (let i = 0; i < cores.length; i += per) bands.push(Math.max(...cores.slice(i, i + per)));
   return bands;
 }
 
@@ -53,7 +50,7 @@ function equalizer(t, bands, peaks, count) {
   }));
 }
 
-function title(t, text) {
+export function title(t, text) {
   return h_flex().flex_none().gap(6).items_center()
     .child(svg("mods/koostik-stats/pulse.svg").size(12).flex_none().text_color(t.dim))
     .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(text.toUpperCase()))

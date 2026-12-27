@@ -12,6 +12,8 @@ Select a space on another machine, and the panel shows that machine instead.
   own colors. The right-hand column is the space used, and the badges are total memory and disk capacity.
 - **Details on hover.** Rest the pointer on CPU for a card with the processor's name, an equalizer band for each core and
   the recent past, or on GPU for one with each graphics card's last readings. Memory and disks show what is free.
+- **Several processors or GPUs.** Each gets its own equalizer, or a line of its own when there are more than two. Above 48
+  cores in one processor, neighbors share a band, which shows the busiest of them.
 - **The machine's name** beside the title, as in `Computer (studio)`.
 - **Folding.** Click the header to fold the panel to one line. Folded, a red dot means something is at 75% or more.
   With the sidebar itself folded to a rail, each row shrinks to a label over a thin bar.
@@ -20,9 +22,13 @@ Select a space on another machine, and the panel shows that machine instead.
 
 *The CPU card, drawn by the mod's own code with example numbers.*
 
+![Left, the CPU card with two processors. Right, the GPU card with four GPUs](preview-multi.png)
+
+*Left: two processors. Right: four GPUs. Drawn by the mod's own code with example numbers.*
+
 Readings refresh about every two to three seconds, and pause while the window is minimized or hidden.
 
-The GPU bar is the busiest card, and a core is as busy as its busiest thread. Disks are the fixed drives on Windows and the
+The CPU bar is all processors together, the GPU bar is the busiest card, and a core is as busy as its busiest thread. Disks are the fixed drives on Windows and the
 built-in disk on a Mac. On Linux they are the built-in disks, by where they are mounted; removable and network drives,
 `/boot` and read-only images are left out.
 
@@ -80,7 +86,7 @@ Each system has its own reader in `src/stats/`:
 - **macOS:** CPU and its cores come from `host_processor_info`, memory from `host_statistics64` (counted as Activity
   Monitor does), the disk from `statfs`. GPU comes from `ioreg`, which has it for Apple silicon and most Intel Macs.
 
-Not tested: AMD cards on Linux other than with simulated files, Intel Macs, and the panel in Herdr on a Linux desktop.
+Not tested: computers with several processors or GPUs other than with simulated readings, AMD cards on Linux other than with simulated files, Intel Macs, and the panel in Herdr on a Linux desktop.
 
 ## License
 

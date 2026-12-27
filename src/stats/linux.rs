@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{CpuTimes, Disk, Gpu, Reading, Space, host_name, short_cpu_name};
+use super::{CpuTimes, Disk, Gpu, Reading, Space, cores, host_name, short_cpu_name};
 
 const SYS: &str = "/sys";
 /// AMD's names by chip, part of Mesa's libdrm.
@@ -42,11 +42,13 @@ pub fn sample(period: Duration) -> io::Result<Reading> {
         .map(|(card, reads)| Gpu { name: card.name, pct: reads.iter().sum::<f64>() / reads.len() as f64 })
         .collect();
     gpus.extend(nvidia.answer());
+    let (cores, processors) = cores(threads(&before, &after, place_of));
     Ok(Reading {
         host: host_name(),
         cpu_name: short_cpu_name(&cpu_name(&fs::read_to_string("/proc/cpuinfo").unwrap_or_default())),
         cpu: whole(&after)?.percent_since(&whole(&before)?),
-        cores: cores(&before, &after, core_of),
+        cores,
+        processors,
         mem: memory(&fs::read_to_string("/proc/meminfo")?)?,
         gpus,
         disks: disks(&fs::read_to_string("/proc/self/mountinfo")?),
@@ -70,28 +72,29 @@ fn cpu_times(stat: &str) -> Threads {
         .collect()
 }
 
-/// The threads sharing a thread's core, such as `0,16`: the same text for each of them.
-fn core_of(thread: u32) -> String {
-    fs::read_to_string(format!("{SYS}/devices/system/cpu/cpu{thread}/topology/thread_siblings_list"))
-        .unwrap_or_else(|_| thread.to_string())
+/// What the system says of a thread's place.
+fn topology(thread: u32, file: &str) -> Option<String> {
+    read_word(format!("{SYS}/devices/system/cpu/cpu{thread}/topology/{file}"))
 }
 
-/// A core is as busy as its busiest thread, so one flat-out thread shows as a full core.
-fn cores(before: &Threads, after: &Threads, core_of: impl Fn(u32) -> String) -> Vec<f64> {
+/// The threads' processors and cores. Those sharing a core have the same siblings, such as `0,16`.
+fn place_of(thread: u32) -> (String, String) {
+    let core = topology(thread, "thread_siblings_list").unwrap_or_else(|| thread.to_string());
+    (topology(thread, "physical_package_id").unwrap_or_default(), core)
+}
+
+/// Each thread with its processor and core, in order of number.
+fn threads(before: &Threads, after: &Threads, place_of: impl Fn(u32) -> (String, String)) -> Vec<(String, String, f64)> {
     let mut threads: Vec<(u32, f64)> = after
         .iter()
         .filter_map(|(number, times)| Some(((*number)?, times.percent_since(before.get(number)?))))
         .collect();
     threads.sort_by_key(|(number, _)| *number);
-    let mut cores: Vec<(String, f64)> = vec![];
-    for (number, value) in threads {
-        let core = core_of(number);
-        match cores.iter_mut().find(|(name, _)| *name == core) {
-            Some((_, busiest)) => *busiest = busiest.max(value),
-            None => cores.push((core, value)),
-        }
-    }
-    cores.into_iter().map(|(_, value)| value).collect()
+    let placed = threads.into_iter().map(|(number, pct)| {
+        let (processor, core) = place_of(number);
+        (processor, core, pct)
+    });
+    placed.collect()
 }
 
 /// Empty on ARM, which has no such line.
@@ -340,8 +343,9 @@ mod tests {
         // Waiting for a disk is idle, and guest time is not counted twice.
         let after = cpu_times("cpu  60 0 10 100 30 0 0 0 50 0\ncpu0 10 0 0 90 0 0 0 0 0 0\ncpu1 80 0 0 20 0 0 0 0 0 0\ncpu10 0 0 25 75 0 0 0 0 0 0\nintr 9\n");
         assert_eq!(after[&None].percent_since(&before[&None]), 50.0);
-        let core = |thread| if thread == 10 { "10".into() } else { "0-1".into() };
-        assert_eq!(cores(&before, &after, core), [80.0, 25.0]);
+        let place = |thread| ("0".into(), if thread == 10 { "10".into() } else { "0-1".into() });
+        let (cores, processors) = cores(threads(&before, &after, place));
+        assert_eq!((cores, processors[0].cores), (vec![80.0, 25.0], 2));
     }
 
     #[test]
