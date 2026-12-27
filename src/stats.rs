@@ -14,6 +14,7 @@ use windows_sys::Win32::{
             PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery,
             PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
         },
+        Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW},
         SystemInformation::{
             GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationProcessorCore,
             SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
@@ -26,6 +27,8 @@ const DRIVE_FIXED: u32 = 3;
 
 #[derive(Serialize)]
 pub struct Reading {
+    /// Such as `AMD Ryzen Threadripper 2950X`; empty if Windows does not say.
+    cpu_name: String,
     /// Percent, 0 to 100.
     cpu: f64,
     /// Percent for each physical core.
@@ -63,6 +66,7 @@ pub fn sample(period: Duration) -> io::Result<Reading> {
     let cpu = CpuTimes::now()?.percent_since(&before);
     counters.collect();
     Ok(Reading {
+        cpu_name: short_cpu_name(&cpu_name()),
         cpu,
         cores: cores(&core_masks(), &threads(Counters::values(counters.threads))),
         mem: memory()?,
@@ -97,6 +101,37 @@ impl CpuTimes {
         let idle = self.idle.saturating_sub(before.idle).min(total);
         (total - idle) as f64 / total as f64 * 100.0
     }
+}
+
+fn cpu_name() -> String {
+    let key = wide(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+    let value = wide("ProcessorNameString");
+    let mut name = [0u16; 128];
+    let mut bytes = size_of_val(&name) as u32;
+    // SAFETY: NUL-terminated names and a buffer of `bytes` bytes, which the call NUL-terminates.
+    unsafe {
+        let status = RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            name.as_mut_ptr().cast(),
+            &mut bytes,
+        );
+        if status == ERROR_SUCCESS { from_wide(name.as_ptr()) } else { String::new() }
+    }
+}
+
+/// Without the trademarks, core count and clock that makers add.
+fn short_cpu_name(name: &str) -> String {
+    let name = name.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
+    let words: Vec<&str> = name
+        .split_whitespace()
+        .take_while(|word| *word != "@" && !word.ends_with("-Core"))
+        .filter(|word| !matches!(*word, "CPU" | "Processor"))
+        .collect();
+    words.join(" ")
 }
 
 fn memory() -> io::Result<Space> {
@@ -355,6 +390,18 @@ mod tests {
         let got = gpus(real(), instances.iter().map(|(n, v)| (n.to_string(), *v)).collect());
         assert_eq!(got.iter().map(|g| g.pct).collect::<Vec<_>>(), [55.0, 0.0]);
         assert!(gpus(real(), vec![]).is_empty());
+    }
+
+    #[test]
+    fn cpu_names_lose_their_padding() {
+        for (full, short) in [
+            ("AMD Ryzen Threadripper 2950X 16-Core Processor  ", "AMD Ryzen Threadripper 2950X"),
+            ("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz", "Intel Core i7-9700K"),
+            ("13th Gen Intel(R) Core(TM) i9-13900K", "13th Gen Intel Core i9-13900K"),
+            ("", ""),
+        ] {
+            assert_eq!(short_cpu_name(full), short);
+        }
     }
 
     #[test]

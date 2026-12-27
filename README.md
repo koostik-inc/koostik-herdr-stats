@@ -17,7 +17,7 @@ D:      ░░░░░░░░░░░░    0%   2.5 GB
 - Refreshes about every two to three seconds, and pauses while the window is minimized or hidden.
 - Bars and percentages are green, yellow from 75% and red from 90%, in the theme's own colors.
 - The right-hand column is the space used, and the badges are total memory and disk capacity. Hover a row for what is free.
-- Rest the pointer on CPU for a card with an equalizer band for each core and the recent past, or on GPU for one
+- Rest the pointer on CPU for a card with its name, an equalizer band for each core and the recent past, or on GPU for one
   with each graphics card's last readings. The GPU bar is the busiest card, and a core is as busy as its busiest thread.
 - Click the header to fold the panel. Folded, a red dot means something is at 75% or more.
 - Disk bars show space used, one per fixed drive.

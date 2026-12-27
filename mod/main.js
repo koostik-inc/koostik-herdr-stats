@@ -63,7 +63,7 @@ export default class Stats extends View {
     this.error = null;
     this.width = 268;
     this.open = null; // the row whose card is showing
-    this.cpu = { cores: [], history: [], peaks: [] };
+    this.cpu = { name: "CPU", cores: [], history: [], peaks: [] };
     this.gpus = []; // { name, history, peaks }
     this.times = []; // when each of the last RECENT readings came
     if (!checking()) this.poll(cx);
@@ -90,10 +90,10 @@ export default class Stats extends View {
   }
 
   // What the cards draw. Kept up while they are closed, so they open with a past.
-  record({ cpu, cores, gpus }) {
+  record({ cpu_name, cpu, cores, gpus }) {
     const add = (list, value, max) => [...list, value].slice(-max);
     this.times = add(this.times, Date.now(), RECENT);
-    this.cpu = { cores, history: add(this.cpu.history, clamp(cpu), HISTORY), peaks: nextPeaks(this.cpu.peaks, bandsOf(cores)) };
+    this.cpu = { name: cpu_name || "CPU", cores, history: add(this.cpu.history, clamp(cpu), HISTORY), peaks: nextPeaks(this.cpu.peaks, bandsOf(cores)) };
     this.gpus = gpus.map((g, i) => {
       const before = this.gpus[i]?.name === g.name ? this.gpus[i].history : [];
       return { name: g.name, history: add(before, clamp(g.pct), RECENT) };
@@ -157,9 +157,9 @@ export default class Stats extends View {
 
   card(t, label) {
     if (label === "CPU") {
-      const { cores, history, peaks } = this.cpu, bands = bandsOf(cores);
+      const { name, cores, history, peaks } = this.cpu, bands = bandsOf(cores);
       return card(t, [
-        section(t, color, { title: `CPU · ${cores.length} cores`, bands, count: bands.length, peaks,
+        section(t, color, { title: `${name} · ${cores.length} cores`, bands, count: bands.length, peaks,
           pct: history.at(-1), note: `top core ${clamp(Math.max(...cores))}%` }),
         strip(t, color, history),
       ]);
