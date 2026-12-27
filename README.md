@@ -16,6 +16,10 @@ Select a space on another machine, and the panel shows that machine instead.
 - **Folding.** Click the header to fold the panel to one line. Folded, a red dot means something is at 75% or more.
   With the sidebar itself folded to a rail, each row shrinks to a label over a thin bar.
 
+<img src="preview-cpu.png" width="780" alt="The panel with the CPU card open: a band for each of 16 cores, the total and the recent past">
+
+*The CPU card, drawn by the mod's own code with example numbers.*
+
 Readings refresh about every two to three seconds, and pause while the window is minimized or hidden.
 
 The GPU bar is the busiest card, and a core is as busy as its busiest thread. Disks are the fixed drives on Windows and the
