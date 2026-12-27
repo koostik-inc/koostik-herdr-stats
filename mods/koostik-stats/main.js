@@ -4,7 +4,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, HoverCard } from "gpui-base";
 import { appHome, checking, exec, layout, machines, run, setShared, shared, spaces, theme, window } from "herdr";
-import { HISTORY, RECENT, bandsOf, card, meter, nextPeaks, section, strip, title } from "./card.js";
+import { HISTORY, RECENT, bandsOf, card, meters, nextPeaks, section, strip, title } from "./card.js";
 
 const MOD = "koostik-stats";
 const FOLDED_KEY = `${MOD}.folded`;
@@ -250,7 +250,7 @@ export default class Stats extends View {
       const { name, history, processors } = this.now.cpu, many = processors.length > 1;
       return card(t, [
         ...(processors.length > 2 ? [title(t, `${name} · ${processors.length} CPUs`),
-          ...processors.map((p, i) => meter(t, color, `CPU ${i + 1} · ${p.cores.length} cores${p.temp && ` · ${p.temp}`}`, p.pct))]
+          ...meters(t, color, processors.map((p, i) => ({ name: `CPU ${i + 1} · ${p.cores.length} cores${p.temp && ` · ${p.temp}`}`, pct: p.pct })))]
           : processors.map((p, i) => {
             const bands = bandsOf(p.cores);
             // One processor's figure is the row's own.
@@ -266,7 +266,7 @@ export default class Stats extends View {
       return card(t, [
         title(t, `${gpus.length} GPUs`),
         // The number first, so a long name can't cut it off.
-        ...gpus.map((g, i) => meter(t, color, `GPU ${i + 1} · ${g.name}`, g.history.at(-1), drawOf(g) && `(${drawOf(g)})`)),
+        ...meters(t, color, gpus.map((g, i) => ({ name: `GPU ${i + 1} · ${g.name}`, end: drawOf(g) && `(${drawOf(g)})`, pct: g.history.at(-1) }))),
         strip(t, color, busiest),
       ]);
     }
