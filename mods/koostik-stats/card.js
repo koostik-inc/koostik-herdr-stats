@@ -95,7 +95,7 @@ function meter(t, color, { name, end, pct }, segments) {
       .when(Boolean(end), (el) => el.child(div().flex_none().child(end))))
     .child(h_flex().flex_none().gap(2).h(10).children(Array.from({ length: segments }, (_, i) =>
       div().flex_none().w(7).h_full().rounded(1.5).bg(i < lit ? color(t, pct) : unlit))))
-    .child(h_flex().flex_none().w(METER_PCT).justify_end().text_size(11.5).font_family(MONO).text_color(t.foreground).child(`${pct}%`));
+    .child(h_flex().flex_none().w(METER_PCT).justify_end().text_size(11.5).font_family(MONO).text_color(color(t, pct)).child(`${pct}%`));
 }
 
 // The left padding keeps the card clear of the sidebar's edge.

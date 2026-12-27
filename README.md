@@ -10,30 +10,29 @@ Select a space on another machine, and the panel shows that machine instead.
 
 - **Bars** for CPU, memory, GPU and each built-in disk. They are green, yellow from 75% and red from 90%, in the theme's
   own colors. The right-hand column is the space used, and the badges are total memory and disk capacity.
-- **Details on hover.** Rest the pointer on CPU for a card with the processor's name, an equalizer band for each core and
-  the recent past, or on GPU for one with each graphics card's last readings. Memory and disks show what is free.
-- **Several processors or GPUs.** Each gets its own equalizer, or a line of its own when there are more than two. Above 48
-  cores in one processor, neighbors share a band, which shows the busiest of them.
-- **GPU watts and temperature**, where the driver gives them. They are under the GPU's number, or with more than two GPUs
-  after each name, as in `Quadro RTX 8000 (254 W · 75 °C)`.
-- **CPU temperature**, in °C, under the top core on Linux and Apple silicon Macs, and on Windows with
-  [LibreHardwareMonitor](#cpu-temperature-on-windows). Otherwise the line is left out.
+- **Details on hover.** Rest the pointer on CPU for a card with the processor's name, an equalizer band for each core,
+  the busiest core and the recent past, or on GPU for one with the graphics card's last readings. The percentages have the
+  bars' colors. Memory and disks show what is free.
+- **Temperatures and watts**, on the cards, where the system gives them ([which do](#temperatures-and-watts)).
+- **Several processors or GPUs.** Two get an equalizer each. Three or more get a line each, with the number, name, watts
+  and temperature, such as `GPU 1 · Quadro RTX 8000 (254 W · 75 °C)`, a meter and the percentage. Above 48 cores in one
+  processor, neighbors share a band, which shows the busiest of them.
 - **The machine's name** beside the title, as in `Computer (studio)`.
 - **Folding.** Click the header to fold the panel to one line. Folded, a red dot means something is at 75% or more.
   With the sidebar itself folded to a rail, each row shrinks to a label over a thin bar.
 
-<img src="preview-cpu.png" width="780" alt="The panel with the CPU card open: a band for each of 16 cores, the total and the recent past">
+<img src="preview-cpu.png" width="780" alt="The panel with the CPU card open: a band for each of 16 cores, the total, the busiest core and the recent past">
 
 *The CPU card, drawn by the mod's own code with example numbers.*
 
-![Left, the CPU card with two processors. Right, the GPU card with four GPUs](preview-multi.png)
+![Left, the CPU card with two processors and their temperatures. Right, the GPU card with four GPUs, their watts and temperatures](preview-multi.png)
 
 *Left: two processors. Right: four GPUs. Drawn by the mod's own code with example numbers.*
 
 Readings refresh about every two to three seconds, and pause while the window is minimized or hidden.
 
-The CPU bar is all processors together, the GPU bar is the busiest card, and a core is as busy as its busiest thread. Disks are the fixed drives on Windows and the
-built-in disk on a Mac. On Linux they are the built-in disks, by where they are mounted; removable and network drives,
+The CPU bar is all processors together, the GPU bar is the busiest card, and a core is as busy as its busiest thread.
+Disks are the fixed drives on Windows and the built-in disk on a Mac. On Linux they are the built-in disks, by where they are mounted; removable and network drives,
 `/boot` and read-only images are left out.
 
 ## Install
@@ -56,7 +55,18 @@ cargo run --release -- uninstall
 
 The cloned layout stays, in case you have changed it; `ctrl-shift-l` switches layouts.
 
-## CPU temperature on Windows
+## Temperatures and watts
+
+| | CPU temperature | GPU temperature | GPU watts |
+|---|---|---|---|
+| Windows | with LibreHardwareMonitor | yes | NVIDIA, except on battery |
+| Linux | yes | NVIDIA and AMD | NVIDIA and AMD |
+| Mac, Apple silicon | yes | yes | yes |
+| Mac, Intel | no | no | no |
+
+What a computer doesn't give is left out.
+
+### CPU temperature on Windows
 
 Windows doesn't give programs the CPU's temperature. If
 [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) is running, the panel gets it from
@@ -73,8 +83,17 @@ Only the shown machine is measured. The others keep their last readings, which a
 
 In place of the bars you may see:
 
-- **Not installed on this machine:** run `install` there, with Herdr open.
+- **Not installed on this machine:** run `install` there, with Herdr open, or see below for one without the app.
 - **Can't reach** a machine: Herdr has no connection to it.
+
+`install` needs the desktop app. On a Linux server without it, only the program is needed, since the computer you look from
+draws the panel. In this folder on the server:
+
+```
+cargo build --release
+mkdir -p ~/.config/herdr-app/mods/koostik-stats
+cp --remove-destination target/release/herdr-stats ~/.config/herdr-app/mods/koostik-stats/
+```
 
 ## How it works
 
@@ -84,7 +103,8 @@ The app only loads JavaScript mods, so there are two parts:
   files.
 - `mods/koostik-stats/`: the view, embedded in the program. It runs `sample` and draws the bars.
 
-Neither uses the network, apart from Herdr's own connection to your machines and LibreHardwareMonitor on the same computer, or needs administrator rights.
+Neither needs administrator rights, or uses the network apart from Herdr's own connection to your machines and
+LibreHardwareMonitor on the same computer.
 [`RECIPE.md`](RECIPE.md) describes the whole mod, for building it from scratch.
 
 Each system has its own reader in `src/stats/`:
@@ -98,13 +118,22 @@ Each system has its own reader in `src/stats/`:
 - **Linux:** CPU and its cores come from `/proc/stat`, its temperature from the `coretemp`, `k10temp`, `zenpower` or
   `cpu_thermal` sensors in `/sys/class/hwmon`, memory from `/proc/meminfo`, disks from `/proc/self/mountinfo`
   and `statvfs`. NVIDIA GPUs come from `nvidia-smi`, which is part of NVIDIA's driver, and AMD ones from the `amdgpu`
-  driver's `gpu_busy_percent` and `hwmon` files. Intel GPUs, and cards on the `nouveau` or `radeon` drivers, are not read. A GPU that is
-  powered down is left asleep and shown at 0%.
+  driver's `gpu_busy_percent` and `hwmon` files. Intel GPUs, and cards on the `nouveau` or `radeon` drivers, are not read.
+  A GPU that is powered down is left asleep and shown at 0%.
 - **macOS:** CPU and its cores come from `host_processor_info`, memory from `host_statistics64` (counted as Activity
-  Monitor does), the disk from `statfs`. On Apple silicon, the CPU's temperature is the average of its cores' sensors in
-  the System Management Controller, which Apple doesn't document. The GPU's is there too, and its watts come from the IOReport library, just as undocumented. What can't be found is left out. GPU comes from `ioreg`, which has it for Apple silicon and most Intel Macs.
+  Monitor does), the disk from `statfs`. GPU comes from `ioreg`, which has it for Apple silicon and most Intel Macs. On
+  Apple silicon, temperatures are averages of the CPU's and GPU's sensors in the System Management Controller, and the
+  GPU's watts come from the IOReport library. Apple documents neither, and sensors differ between chips.
 
-Not tested: Windows computers with several processors or GPUs other than with simulated readings, a real LibreHardwareMonitor (only a stand-in for its server), AMD and Intel GPUs' temperature on Windows, AMD processors' temperature, that of Macs other than an M4 Max, and AMD cards on Linux other than with simulated files, Intel Macs, and the panel in Herdr on a Linux desktop.
+Not tested:
+
+- Windows with several processors or GPUs, other than with simulated readings
+- a real LibreHardwareMonitor, only a stand-in for its server
+- temperatures of AMD and Intel GPUs on Windows
+- AMD processors' temperature and AMD cards on Linux, other than with simulated files
+- temperatures and watts on Macs other than an M4 Max
+- Intel Macs, other than by compiling
+- the panel in Herdr on a Linux desktop
 
 ## License
 
