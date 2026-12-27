@@ -1,63 +1,67 @@
 # herdr-stats
 
 CPU, memory, GPU and disk use as horizontal bars in the left sidebar of the
-[Herdr desktop app](https://github.com/herdrdev/herdr-app) on Windows, Linux and macOS.
+[Herdr desktop app](https://github.com/herdrdev/herdr-app), on Windows, Linux and macOS.
+Select a space on another machine, and the panel shows that machine instead.
 
-```
-Computer (studio)                v
-System  128 GB
-CPU     ██░░░░░░░░░░   12%
-Memory  █░░░░░░░░░░░    8%  10.3 GB
-GPU     ░░░░░░░░░░░░    4%
-Disks  1.8 TB
-C:      ██░░░░░░░░░░   17%   155 GB
-D:      ░░░░░░░░░░░░    0%   2.5 GB
-```
+<img src="preview.png" width="400" alt="The panel: CPU, memory, GPU and two disks, each a bar with its percentage">
 
-- Refreshes about every two to three seconds, and pauses while the window is minimized or hidden.
-- Bars and percentages are green, yellow from 75% and red from 90%, in the theme's own colors.
-- The right-hand column is the space used, and the badges are total memory and disk capacity. Hover a row for what is free.
-- Rest the pointer on CPU for a card with its name, an equalizer band for each core and the recent past, or on GPU for one
-  with each graphics card's last readings. The GPU bar is the busiest card, and a core is as busy as its busiest thread.
-- Shows the machine the selected space is on, and names it beside the title. The plugin has to be installed there too, in
-  Herdr's usual folder. Only that machine is measured; the others keep their last readings for when you return.
-- Click the header to fold the panel. Folded, a red dot means something is at 75% or more.
-- Disk bars show space used, one per fixed drive. On Linux that is each built-in disk, by where it is mounted;
-  removable and network drives, `/boot` and read-only images are left out. On a Mac it is the built-in disk.
-- With the sidebar folded to a rail, each row shrinks to a label over a thin bar.
+## What it shows
 
-The look follows [claude-usage](https://github.com/victor-falcon/herdr-mods/tree/main/claude-usage)
-by Víctor Falcón, and the cards [herdr-vitals](https://github.com/mrolafsson/herdr-vitals)
-by Hjortur Stefan Olafsson (both MIT, see `THIRD-PARTY.txt`).
+- **Bars** for CPU, memory, GPU and each built-in disk. They are green, yellow from 75% and red from 90%, in the theme's
+  own colors. The right-hand column is the space used, and the badges are total memory and disk capacity.
+- **Details on hover.** Rest the pointer on CPU for a card with the processor's name, an equalizer band for each core and
+  the recent past, or on GPU for one with each graphics card's last readings. Memory and disks show what is free.
+- **The machine's name** beside the title, as in `Computer (studio)`.
+- **Folding.** Click the header to fold the panel to one line. Folded, a red dot means something is at 75% or more.
+  With the sidebar itself folded to a rail, each row shrinks to a label over a thin bar.
 
-`RECIPE.md` is the brief to build it from scratch.
+Readings refresh about every two to three seconds, and pause while the window is minimized or hidden.
+
+The GPU bar is the busiest card, and a core is as busy as its busiest thread. Disks are the fixed drives on Windows and the
+built-in disk on a Mac. On Linux they are the built-in disks, by where they are mounted; removable and network drives,
+`/boot` and read-only images are left out.
 
 ## Install
 
-With the Herdr app open:
+You need the Herdr desktop app, open, and [Rust](https://rustup.rs). In this folder:
 
-```powershell
-cargo build --release
-.\target\release\herdr-stats.exe install
+```
+cargo run --release -- install
 ```
 
-On Linux and macOS, that is `./target/release/herdr-stats install`.
+Herdr rewrites the layouts it ships on every start, so `install` clones the one you are using (`main` becomes
+`main-stats`), switches to the clone and adds the panel above the sidebar's footer. A layout of your own is edited in
+place. To update, run the same command again.
 
-Herdr rewrites the layouts it ships on every start, so `install` clones the one
-you are using (`main` becomes `main-stats`), switches to the clone and adds the
-bars above the sidebar's footer. A layout of your own is edited in place.
-Run `install` again after rebuilding to update.
+To remove the panel:
 
-To remove the bars, run the same program with `uninstall`. The cloned
-layout stays, in case you have changed it; `ctrl-shift-l` switches layouts.
+```
+cargo run --release -- uninstall
+```
+
+The cloned layout stays, in case you have changed it; `ctrl-shift-l` switches layouts.
+
+## Other machines
+
+The panel follows the selected space. To see another machine's load, install the plugin there too, in Herdr's usual folder.
+Only the shown machine is measured. The others keep their last readings, which are dimmed until a new one arrives.
+
+In place of the bars you may see:
+
+- **Not installed on this machine:** run `install` there, with Herdr open.
+- **Can't reach** a machine: Herdr has no connection to it.
 
 ## How it works
 
 The app only loads JavaScript mods, so there are two parts:
 
-- `src/`: the Rust program. `herdr-stats sample` prints one reading as JSON;
-  `install` and `uninstall` manage the app's files.
+- `src/`: the Rust program. `herdr-stats sample` prints one reading as JSON; `install` and `uninstall` manage the app's
+  files.
 - `mods/koostik-stats/`: the view, embedded in the program. It runs `sample` and draws the bars.
+
+Neither uses the network, apart from Herdr's own connection to your machines, or needs administrator rights.
+[`RECIPE.md`](RECIPE.md) describes the whole mod, for building it from scratch.
 
 Each system has its own reader in `src/stats/`:
 
@@ -71,3 +75,13 @@ Each system has its own reader in `src/stats/`:
   powered down is left asleep and shown at 0%.
 - **macOS:** CPU and its cores come from `host_processor_info`, memory from `host_statistics64` (counted as Activity
   Monitor does), the disk from `statfs`. GPU comes from `ioreg`, which has it for Apple silicon and most Intel Macs.
+
+Not tested: AMD cards on Linux other than with simulated files, Intel Macs, and the panel in Herdr on a Linux desktop.
+
+## License
+
+MIT, see [`LICENSE`](LICENSE).
+
+The panel's look follows [claude-usage](https://github.com/victor-falcon/herdr-mods/tree/main/claude-usage) by Víctor
+Falcón, and the cards [herdr-vitals](https://github.com/mrolafsson/herdr-vitals) by Hjortur Stefan Olafsson. Both are MIT
+too, see [`THIRD-PARTY.txt`](THIRD-PARTY.txt).
