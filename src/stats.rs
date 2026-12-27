@@ -38,6 +38,10 @@ struct Processor {
     pct: f64,
     /// How many of the reading's cores are its own.
     cores: usize,
+    /// Degrees Celsius, where there is a way to know: Linux and Apple silicon say, and on Windows
+    /// LibreHardwareMonitor may.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temp: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -45,6 +49,12 @@ struct Gpu {
     name: String,
     /// Percent, 0 to 100.
     pct: f64,
+    /// Watts in use, where the driver says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watts: Option<f64>,
+    /// Degrees Celsius, where the driver says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temp: Option<f64>,
 }
 
 /// Bytes.
@@ -83,6 +93,23 @@ fn short_host_name(name: &str) -> String {
     name.split('.').next().unwrap_or_default().to_string()
 }
 
+/// What a program prints, unless it takes too long. A few lines fit in the pipe, so it can't be stuck waiting to be read.
+#[cfg(not(target_os = "macos"))]
+fn output_within(mut child: std::process::Child, limit: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    let start = std::time::Instant::now();
+    while matches!(child.try_wait(), Ok(None)) {
+        if start.elapsed() > limit {
+            let _ = child.kill(); // not waited for: with a hung driver it may never end
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut text = String::new();
+    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
 #[cfg(unix)]
 fn host_name() -> String {
     let mut name = [0u8; 256];
@@ -118,11 +145,11 @@ fn cores<P: PartialEq, C: PartialEq>(threads: impl IntoIterator<Item = (P, C, f6
         }
     }
     let mut processors: Vec<Processor> =
-        found.iter().map(|p| Processor { pct: p.sum / p.threads as f64, cores: p.cores.len() }).collect();
+        found.iter().map(|p| Processor { pct: p.sum / p.threads as f64, cores: p.cores.len(), temp: None }).collect();
     // Virtual machines often have a processor for every core, which says nothing about the real ones.
     if processors.len() > 1 && processors.iter().all(|p| p.cores == 1) {
         let pct = processors.iter().map(|p| p.pct).sum::<f64>() / processors.len() as f64;
-        processors = vec![Processor { pct, cores: processors.len() }];
+        processors = vec![Processor { pct, cores: processors.len(), temp: None }];
     }
     (found.into_iter().flat_map(|p| p.cores).map(|(_, pct)| pct).collect(), processors)
 }

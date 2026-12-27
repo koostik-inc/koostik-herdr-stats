@@ -11,7 +11,7 @@ const WARN_SEG = 10, HOT_SEG = 14; // where a band turns yellow and red
 const MAX_BANDS = 48; // more cores than this share bands, which then show their busiest
 const PEAK_HOLD = 2; // readings a peak holds before it falls
 const NUMBER_W = 78;
-const METER_SEGMENTS = 22;
+const METER_SEGMENTS = 12;
 
 export const HISTORY = Math.floor(INNER / 4); // the strip: a 3px column a reading
 export const RECENT = 20; // bands for something without parts of its own: its last readings
@@ -57,16 +57,16 @@ export function title(t, text) {
     .child(div().flex_1().h(1).bg(t.border));
 }
 
-// One equalizer beside its number. `s`: { title, bands, count, peaks, pct, note }.
+// One equalizer beside its number. `s`: { title, bands, count, peaks, pct, note, temp }.
 export function section(t, color, s) {
   return v_flex().flex_none().gap(8)
     .child(title(t, s.title))
     .child(h_flex().flex_none().gap(14).items_end()
       .child(equalizer(t, s.bands, s.peaks, s.count))
       .child(v_flex().flex_none().w(NUMBER_W).gap(2).items_end()
-        .child(div().text_size(30).font_semibold().font_family(MONO).text_color(color(t, s.pct)).child(String(s.pct)))
-        .child(div().text_size(11).text_color(t.dim).child("% busy"))
-        .child(div().text_size(10.5).text_color(t.dim).child(s.note))));
+        .child(div().text_size(30).font_semibold().font_family(MONO).text_color(color(t, s.pct)).child(`${s.pct}%`))
+        .when(Boolean(s.note), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(s.note)))
+        .when(Boolean(s.temp), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(s.temp)))));
 }
 
 export function strip(t, color, history) {
@@ -75,10 +75,13 @@ export function strip(t, color, history) {
 }
 
 // A line for when there are too many to give each an equalizer.
-export function meter(t, color, name, pct) {
+// `end` follows the name, and stays whole when a long name is cut.
+export function meter(t, color, name, pct, end = "") {
   const lit = litOf(pct, METER_SEGMENTS), unlit = faint(t.border, 0.45);
   return h_flex().flex_none().gap(10).items_center().h(22)
-    .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(name))
+    .child(h_flex().flex_1().min_w(0).gap(4).text_size(11.5).text_color(t.dim)
+      .child(div().min_w(0).truncate().child(name))
+      .when(Boolean(end), (el) => el.child(div().flex_none().child(end))))
     .child(h_flex().flex_none().gap(2).h(10).children(Array.from({ length: METER_SEGMENTS }, (_, i) =>
       div().flex_none().w(7).h_full().rounded(1.5).bg(i < lit ? color(t, pct) : unlit))))
     .child(h_flex().flex_none().w(40).justify_end().text_size(11.5).font_family(MONO).text_color(t.foreground).child(`${pct}%`));

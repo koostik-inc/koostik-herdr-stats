@@ -1,19 +1,43 @@
 //! macOS: from the Mach kernel and `sysctl`, plus `ioreg` for the GPU, whose load only the I/O Registry has.
 
+#[cfg(target_arch = "aarch64")]
+#[path = "smc.rs"]
+mod smc;
+#[cfg(target_arch = "aarch64")]
+#[path = "energy.rs"]
+mod energy;
+
 use std::{ffi::CStr, io, mem::size_of, process::Command, ptr::null_mut, thread::sleep, time::Duration};
 
 use super::{CpuTimes, Disk, Gpu, Reading, Space, cores, host_name, short_cpu_name};
 
 pub fn sample(period: Duration) -> io::Result<Reading> {
+    #[cfg(target_arch = "aarch64")]
+    let energy = energy::Meter::start();
     let before = threads()?;
     sleep(period);
     let after = threads()?;
+    #[cfg(target_arch = "aarch64")]
+    let watts = energy.and_then(energy::Meter::watts);
     let busy: Vec<f64> = after.iter().zip(&before).map(|(after, before)| after.percent_since(before)).collect();
     // Hyperthreads of a core, on Intel Macs, are numbered next to each other.
     let physical = number(c"hw.physicalcpu").unwrap_or(0) as usize;
     let per_core = busy.len().checked_div(physical).unwrap_or(1).max(1);
     // All one processor: no Mac since the 2012 Mac Pro has had two.
-    let (cores, processors) = cores(busy.iter().enumerate().map(|(thread, pct)| ((), thread / per_core, *pct)));
+    #[cfg_attr(not(target_arch = "aarch64"), expect(unused_mut))]
+    let (cores, mut processors) = cores(busy.iter().enumerate().map(|(thread, pct)| ((), thread / per_core, *pct)));
+    #[cfg_attr(not(target_arch = "aarch64"), expect(unused_mut))]
+    let mut gpus = gpus();
+    #[cfg(target_arch = "aarch64")]
+    {
+        let temps = smc::temps();
+        if let [processor] = &mut processors[..] {
+            processor.temp = temps.cpu;
+        }
+        if let [gpu] = &mut gpus[..] {
+            (gpu.watts, gpu.temp) = (watts, temps.gpu);
+        }
+    }
     Ok(Reading {
         host: host_name(),
         cpu_name: short_cpu_name(&text(c"machdep.cpu.brand_string").unwrap_or_default()),
@@ -21,7 +45,7 @@ pub fn sample(period: Duration) -> io::Result<Reading> {
         cores,
         processors,
         mem: memory()?,
-        gpus: gpus(),
+        gpus,
         disks: disk().into_iter().collect(),
     })
 }
@@ -128,7 +152,7 @@ fn registry_gpus(registry: &str) -> Vec<Gpu> {
                 let maker = ["AMD", "Intel", "NV"].into_iter().find(|maker| entry.starts_with(maker));
                 match maker { Some("NV") => "NVIDIA GPU".into(), Some(maker) => format!("{maker} GPU"), None => "GPU".into() }
             });
-            Some(Gpu { name, pct: digits.parse::<f64>().ok()?.min(100.0) })
+            Some(Gpu { name, pct: digits.parse::<f64>().ok()?.min(100.0), watts: None, temp: None })
         })
         .collect()
 }

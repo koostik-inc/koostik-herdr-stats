@@ -16,9 +16,12 @@ libc = "0.2"
 # DXGI is COM, which windows-sys leaves out.
 windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
 windows-sys = { version = "0.61", features = [
+  "Wdk_Graphics_Direct3D",
   "Win32_Foundation",
   "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Performance",
+  "Win32_System_Power",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",

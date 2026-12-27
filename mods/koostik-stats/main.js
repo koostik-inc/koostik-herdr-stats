@@ -25,6 +25,11 @@ const size = (bytes) => {
 };
 const percent = (used, total) => (total > 0 ? (used / total) * 100 : 0);
 
+// Not every system says how warm its processor is.
+const celsius = (temp) => (Number.isFinite(temp) ? `${Math.round(temp)} °C` : "");
+const watts = (used) => (Number.isFinite(used) ? `${Math.round(used)} W` : "");
+// `254 W · 75 °C`, or as much of it as is known.
+const drawOf = (g) => [watts(g.watts), celsius(g.temp)].filter(Boolean).join(" · ");
 const clamp = (pct) => Math.round(Math.max(0, Math.min(100, pct)));
 
 // The machine the shown space is on; null is this computer.
@@ -46,8 +51,8 @@ const unread = (machine) => ({
   error: null,
   stale: true, // shown again, but not measured again yet
   remote: null, // which of REMOTE works there
-  cpu: { name: "CPU", history: [], processors: [] }, // processors: { cores, pct, peaks }
-  gpus: [], // { name, history }
+  cpu: { name: "CPU", history: [], processors: [] }, // processors: { cores, pct, temp, peaks }
+  gpus: [], // { name, watts, temp, history }
   busiest: [], // the busiest GPU's load, reading by reading
   times: [], // when each of the last RECENT readings came
 });
@@ -175,12 +180,12 @@ export default class Stats extends View {
     let at = 0;
     of.cpu = { name: cpu_name || "CPU", history: add(of.cpu.history, clamp(cpu), HISTORY), processors: processors.map((p, i) => {
       const own = cores.slice(at, at += p.cores);
-      return { cores: own, pct: clamp(p.pct), peaks: nextPeaks(of.cpu.processors[i]?.peaks ?? [], bandsOf(own)) };
+      return { cores: own, pct: clamp(p.pct), temp: celsius(p.temp), peaks: nextPeaks(of.cpu.processors[i]?.peaks ?? [], bandsOf(own)) };
     }) };
     if (gpus.length) of.busiest = add(of.busiest, clamp(Math.max(...gpus.map((g) => g.pct))), HISTORY);
     of.gpus = gpus.map((g, i) => {
       const before = of.gpus[i]?.name === g.name ? of.gpus[i].history : [];
-      return { name: g.name, history: add(before, clamp(g.pct), RECENT) };
+      return { name: g.name, watts: g.watts, temp: g.temp, history: add(before, clamp(g.pct), RECENT) };
     });
   }
 
@@ -245,12 +250,12 @@ export default class Stats extends View {
       const { name, history, processors } = this.now.cpu, many = processors.length > 1;
       return card(t, [
         ...(processors.length > 2 ? [title(t, `${name} · ${processors.length} CPUs`),
-          ...processors.map((p, i) => meter(t, color, `CPU ${i + 1} · ${p.cores.length} cores`, p.pct))]
+          ...processors.map((p, i) => meter(t, color, `CPU ${i + 1} · ${p.cores.length} cores${p.temp && ` · ${p.temp}`}`, p.pct))]
           : processors.map((p, i) => {
             const bands = bandsOf(p.cores);
             // One processor's figure is the row's own.
             return section(t, color, { title: `${name}${many ? ` · CPU ${i + 1} of ${processors.length}` : ""} · ${p.cores.length} cores`, bands, count: bands.length, peaks: p.peaks,
-              pct: many ? p.pct : history.at(-1), note: `top core ${clamp(Math.max(...p.cores))}%` });
+              pct: many ? p.pct : history.at(-1), note: `top core ${clamp(Math.max(...p.cores))}%`, temp: p.temp });
           })),
         strip(t, color, history),
       ]);
@@ -261,14 +266,14 @@ export default class Stats extends View {
       return card(t, [
         title(t, `${gpus.length} GPUs`),
         // The number first, so a long name can't cut it off.
-        ...gpus.map((g, i) => meter(t, color, `GPU ${i + 1} · ${g.name}`, g.history.at(-1))),
+        ...gpus.map((g, i) => meter(t, color, `GPU ${i + 1} · ${g.name}`, g.history.at(-1), drawOf(g) && `(${drawOf(g)})`)),
         strip(t, color, busiest),
       ]);
     }
     const which = (i) => (gpus.length > 1 ? ` · GPU ${i + 1} of ${gpus.length}` : "");
     const past = times.length > 1 ? ` · last ${span(times.at(-1) - times[0])}` : "";
     return card(t, gpus.map((g, i) => section(t, color, { title: `${g.name}${which(i)}${past}`,
-      bands: g.history, count: RECENT, peaks: [], pct: g.history.at(-1), note: "" })));
+      bands: g.history, count: RECENT, peaks: [], pct: g.history.at(-1), note: drawOf(g) })));
   }
 
   group(t, g) {

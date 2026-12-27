@@ -1,11 +1,31 @@
 //! Windows: from Win32 and the performance counters
 //! Task Manager uses. No vendor SDK, so any GPU with a WDDM 2 driver works.
 
-use std::{collections::HashMap, io, mem::size_of, ptr::null, ptr::null_mut, thread::sleep, time::Duration};
+#[path = "libre.rs"]
+mod libre;
+
+use std::{
+    collections::HashMap,
+    env, io,
+    mem::size_of,
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    ptr::null,
+    ptr::null_mut,
+    thread::{self, sleep},
+    time::Duration,
+};
+
 
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
+use windows_sys::Wdk::Graphics::Direct3D::{
+    D3DKMT_ADAPTER_PERFDATA, D3DKMT_ADAPTERADDRESS, D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO,
+    D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, KMTQAITYPE_ADAPTERADDRESS, KMTQAITYPE_ADAPTERPERFDATA,
+    KMTQUERYADAPTERINFOTYPE,
+};
 use windows_sys::Win32::{
-    Foundation::{ERROR_SUCCESS, FILETIME},
+    Foundation::{ERROR_SUCCESS, FILETIME, LUID},
     Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives},
     System::{
         Performance::{
@@ -13,6 +33,7 @@ use windows_sys::Win32::{
             PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery,
             PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
         },
+        Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW},
         SystemInformation::{
             ComputerNameDnsHostname, GROUP_AFFINITY, GetComputerNameExW, GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, LOGICAL_PROCESSOR_RELATIONSHIP,
@@ -22,11 +43,16 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{CpuTimes, Disk, Gpu, Reading, Space, cores, short_cpu_name, short_host_name};
+use super::{CpuTimes, Disk, Gpu, Reading, Space, cores, output_within, short_cpu_name, short_host_name};
 
 const DRIVE_FIXED: u32 = 3;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// How long `nvidia-smi` may take after the period.
+const NVIDIA_WAIT: Duration = Duration::from_secs(3);
 
 pub fn sample(period: Duration) -> io::Result<Reading> {
+    let temps = thread::spawn(libre::cpu_temps); // during the period, so it adds no time
+    let nvidia = ask_nvidia();
     let counters = Counters::open();
     let before = CpuTimes::now()?;
     sleep(period);
@@ -38,7 +64,20 @@ pub fn sample(period: Duration) -> io::Result<Reading> {
     if core_masks.iter().flatten().any(|&(group, _)| group > 0) && !threads.is_empty() {
         cpu = threads.iter().map(|(.., pct)| pct).sum::<f64>() / threads.len() as f64;
     }
-    let (cores, processors) = cores(threads);
+    let (cores, mut processors) = cores(threads);
+    let temps = temps.join().unwrap_or_default();
+    if temps.len() == processors.len() {
+        for (processor, temp) in processors.iter_mut().zip(temps) {
+            processor.temp = temp;
+        }
+    }
+    let adapters = adapters().unwrap_or_default();
+    let nvidia = nvidia_cards(&nvidia.and_then(|child| output_within(child, NVIDIA_WAIT)).unwrap_or_default());
+    let power_and_heat: Vec<_> = adapters.iter().map(|adapter| adapter.power_and_heat(&nvidia)).collect();
+    let mut gpus = gpus(adapters, Counters::values(counters.engines));
+    for (gpu, own) in gpus.iter_mut().zip(power_and_heat) {
+        (gpu.watts, gpu.temp) = own;
+    }
     Ok(Reading {
         host: host_name(),
         cpu_name: short_cpu_name(&cpu_name()),
@@ -46,7 +85,7 @@ pub fn sample(period: Duration) -> io::Result<Reading> {
         cores,
         processors,
         mem: memory()?,
-        gpus: gpus(adapters().unwrap_or_default(), Counters::values(counters.engines)),
+        gpus,
         disks: disks(),
     })
 }
@@ -257,7 +296,77 @@ fn threads(processors: &Masks, cores: &Masks, loads: &[f64]) -> Vec<(usize, usiz
 struct Adapter {
     /// As counter instances write it, in lower case: `0x00000000_0x0000c9b2`.
     luid: String,
+    id: LUID,
     name: String,
+}
+
+impl Adapter {
+    /// Watts and degrees Celsius. Windows has a temperature for most, but only a share of the most they may use.
+    fn power_and_heat(&self, nvidia: &[NvidiaCard]) -> (Option<f64>, Option<f64>) {
+        let mut open = D3DKMT_OPENADAPTERFROMLUID { AdapterLuid: self.id, hAdapter: 0 };
+        // SAFETY: a valid struct, whose handle is closed below.
+        if unsafe { D3DKMTOpenAdapterFromLuid(&mut open) } != 0 {
+            return (None, None);
+        }
+        let at = query::<D3DKMT_ADAPTERADDRESS>(open.hAdapter, KMTQAITYPE_ADAPTERADDRESS);
+        let state = query::<D3DKMT_ADAPTER_PERFDATA>(open.hAdapter, KMTQAITYPE_ADAPTERPERFDATA);
+        // SAFETY: the handle opened above, closed once.
+        unsafe { D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: open.hAdapter }) };
+        let own = at.and_then(|at| nvidia.iter().find(|card| card.at == (at.BusNumber, at.DeviceNumber, at.FunctionNumber)));
+        let tenths = state.map(|state| state.Temperature).filter(|&tenths| tenths > 0);
+        (own.and_then(|card| card.watts), own.and_then(|card| card.temp).or(tenths.map(|tenths| f64::from(tenths) / 10.0)))
+    }
+}
+
+/// `T` must be the plain struct that goes with `kind`.
+fn query<T: Default>(adapter: u32, kind: KMTQUERYADAPTERINFOTYPE) -> Option<T> {
+    let mut answer = T::default();
+    let mut question = D3DKMT_QUERYADAPTERINFO {
+        hAdapter: adapter,
+        Type: kind,
+        pPrivateDriverData: (&raw mut answer).cast(),
+        PrivateDriverDataSize: size_of::<T>() as u32,
+    };
+    // SAFETY: an open adapter, and room for the answer of the size stated.
+    (unsafe { D3DKMTQueryAdapterInfo(&mut question) } == 0).then_some(answer)
+}
+
+struct NvidiaCard {
+    /// PCI bus, device and function.
+    at: (u32, u32, u32),
+    watts: Option<f64>,
+    temp: Option<f64>,
+}
+
+/// `nvidia-smi` comes with NVIDIA's driver, and runs during the period. Not on battery: it would keep a laptop's GPU awake.
+fn ask_nvidia() -> Option<Child> {
+    // SAFETY: a plain C struct for which all zeroes is valid, and a valid out-pointer.
+    let on_battery = unsafe {
+        let mut power: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        GetSystemPowerStatus(&mut power) != 0 && power.ACLineStatus == 0
+    };
+    if on_battery {
+        return None;
+    }
+    Command::new(PathBuf::from(env::var_os("SystemRoot")?).join(r"System32\nvidia-smi.exe"))
+        .args(["--query-gpu=pci.bus_id,power.draw,temperature.gpu", "--format=csv,noheader,nounits"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .ok()
+}
+
+/// Lines such as `00000000:41:00.0, 254.45, 75`, with `[N/A]` for what a card can't say.
+fn nvidia_cards(text: &str) -> Vec<NvidiaCard> {
+    let card = |line: &str| {
+        let mut parts = line.split(',').map(str::trim);
+        let mut at = parts.next()?.split([':', '.']).skip(1).map(|part| u32::from_str_radix(part, 16).ok());
+        let at = (at.next()??, at.next()??, at.next()??);
+        Some(NvidiaCard { at, watts: parts.next()?.parse().ok(), temp: parts.next()?.parse().ok() })
+    };
+    text.lines().filter_map(card).collect()
 }
 
 /// The real GPUs. Windows also counts its software renderer's work as a GPU's.
@@ -272,7 +381,8 @@ fn adapters() -> windows::core::Result<Vec<Adapter>> {
             let luid = format!("0x{:08x}_0x{:08x}", about.AdapterLuid.HighPart, about.AdapterLuid.LowPart);
             if about.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 && list.iter().all(|a| a.luid != luid) {
                 let end = about.Description.iter().position(|&c| c == 0).unwrap_or(about.Description.len());
-                list.push(Adapter { luid, name: String::from_utf16_lossy(&about.Description[..end]).trim().to_owned() });
+                let id = LUID { LowPart: about.AdapterLuid.LowPart, HighPart: about.AdapterLuid.HighPart };
+                list.push(Adapter { luid, id, name: String::from_utf16_lossy(&about.Description[..end]).trim().to_owned() });
             }
         }
     }
@@ -295,7 +405,7 @@ fn gpus(adapters: Vec<Adapter>, instances: Vec<(String, f64)>) -> Vec<Gpu> {
         .into_iter()
         .map(|adapter| {
             let own = engines.iter().filter(|(engine, _)| engine.starts_with(&adapter.luid));
-            Gpu { name: adapter.name, pct: own.map(|(_, v)| *v).fold(0.0, f64::max).min(100.0) }
+            Gpu { name: adapter.name, pct: own.map(|(_, v)| *v).fold(0.0, f64::max).min(100.0), watts: None, temp: None }
         })
         .collect()
 }
@@ -335,7 +445,7 @@ mod tests {
 
     #[test]
     fn gpus_are_the_real_ones_at_their_busiest_engine() {
-        let adapter = |luid: &str| Adapter { luid: format!("0x00000000_{luid}"), name: luid.into() };
+        let adapter = |luid: &str| Adapter { luid: format!("0x00000000_{luid}"), id: LUID::default(), name: luid.into() };
         let real = || vec![adapter("0x0000000a"), adapter("0x0000000c")];
         let instances = [
             ("pid_1_luid_0x00000000_0x0000000A_phys_0_eng_0_engtype_3D", 30.0),
@@ -346,5 +456,21 @@ mod tests {
         let got = gpus(real(), instances.iter().map(|(n, v)| (n.to_string(), *v)).collect());
         assert_eq!(got.iter().map(|g| g.pct).collect::<Vec<_>>(), [55.0, 0.0]);
         assert!(gpus(real(), vec![]).is_empty());
+    }
+
+    #[test]
+    fn windows_knows_temperatures_by_itself() {
+        for adapter in adapters().unwrap_or_default() {
+            let (watts, temp) = adapter.power_and_heat(&[]);
+            println!("{}: {temp:?}", adapter.name);
+            assert!(watts.is_none() && temp.is_none_or(|temp| (0.0..150.0).contains(&temp)));
+        }
+    }
+
+    #[test]
+    fn nvidia_cards_are_known_by_their_place() {
+        let got = nvidia_cards("00000000:41:00.0, 254.45, 75\n00000000:0A:1F.1, [N/A], 60\nNo devices were found\n");
+        let got: Vec<_> = got.iter().map(|card| (card.at, card.watts, card.temp)).collect();
+        assert_eq!(got, [((0x41, 0, 0), Some(254.45), Some(75.0)), ((0xa, 0x1f, 1), None, Some(60.0))]);
     }
 }

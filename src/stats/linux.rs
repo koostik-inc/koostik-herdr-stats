@@ -4,14 +4,13 @@ use std::{
     collections::HashMap,
     ffi::CString,
     fs, io,
-    io::Read,
     path::Path,
     process::{Child, Command, Stdio},
     thread::sleep,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use super::{CpuTimes, Disk, Gpu, Reading, Space, cores, host_name, short_cpu_name};
+use super::{CpuTimes, Disk, Gpu, Reading, Space, cores, host_name, output_within, short_cpu_name};
 
 const SYS: &str = "/sys";
 /// AMD's names by chip, part of Mesa's libdrm.
@@ -39,10 +38,25 @@ pub fn sample(period: Duration) -> io::Result<Reading> {
         .into_iter()
         .zip(busy)
         .filter(|(_, reads)| !reads.is_empty())
-        .map(|(card, reads)| Gpu { name: card.name, pct: reads.iter().sum::<f64>() / reads.len() as f64 })
+        .map(|(card, reads)| {
+            let (watts, temp) = card.power_and_heat();
+            Gpu { name: card.name, pct: reads.iter().sum::<f64>() / reads.len() as f64, watts, temp }
+        })
         .collect();
     gpus.extend(nvidia.answer());
-    let (cores, processors) = cores(threads(&before, &after, place_of));
+    let threads = threads(&before, &after, place_of);
+    let mut packages: Vec<String> = vec![]; // in the order `cores` finds them
+    for (package, ..) in &threads {
+        if !packages.contains(package) {
+            packages.push(package.clone());
+        }
+    }
+    let (cores, mut processors) = cores(threads);
+    if processors.len() == packages.len() {
+        for (processor, temp) in processors.iter_mut().zip(cpu_temps(Path::new(SYS), &packages)) {
+            processor.temp = temp;
+        }
+    }
     Ok(Reading {
         host: host_name(),
         cpu_name: short_cpu_name(&cpu_name(&fs::read_to_string("/proc/cpuinfo").unwrap_or_default())),
@@ -95,6 +109,42 @@ fn threads(before: &Threads, after: &Threads, place_of: impl Fn(u32) -> (String,
         (processor, core, pct)
     });
     placed.collect()
+}
+
+/// Each processor's temperature in degrees Celsius, by the numbers in `packages`.
+fn cpu_temps(sys: &Path, packages: &[String]) -> Vec<Option<f64>> {
+    let mut temps = vec![None; packages.len()];
+    let mut unnumbered: Vec<(String, f64)> = vec![];
+    for monitor in fs::read_dir(sys.join("class/hwmon")).into_iter().flatten().flatten().map(|entry| entry.path()) {
+        let degrees = |n: u32| Some(read_word(monitor.join(format!("temp{n}_input")))?.parse::<f64>().ok()? / 1000.0);
+        let labelled = |wanted: &str| {
+            (1..=4).find(|n| read_word(monitor.join(format!("temp{n}_label"))).is_some_and(|label| label == wanted))
+        };
+        match read_word(monitor.join("name")).as_deref() {
+            Some("coretemp") => {
+                for (package, temp) in packages.iter().zip(&mut temps) {
+                    if let Some(n) = labelled(&format!("Package id {package}")) {
+                        *temp = degrees(n);
+                    }
+                }
+            }
+            // On some AMD models Tctl, for the fans, is up to 27 degrees above the real one, which is then Tdie.
+            Some("k10temp" | "zenpower" | "cpu_thermal") => {
+                let device = fs::canonicalize(monitor.join("device")).unwrap_or_else(|_| monitor.clone());
+                unnumbered.extend(degrees(labelled("Tdie").unwrap_or(1)).map(|t| (device.to_string_lossy().into_owned(), t)));
+            }
+            _ => {}
+        }
+    }
+    // AMD's sensors don't name their processor, but are in its order. Early ones have several each: the hottest counts.
+    unnumbered.sort_by(|a, b| a.0.cmp(&b.0));
+    if !unnumbered.is_empty() && !packages.is_empty() && unnumbered.len() % packages.len() == 0 {
+        let each = unnumbered.len() / packages.len();
+        for (temp, own) in temps.iter_mut().zip(unnumbered.chunks(each)) {
+            *temp = own.iter().map(|(_, t)| *t).reduce(f64::max);
+        }
+    }
+    temps
 }
 
 /// Empty on ARM, which has no such line.
@@ -203,6 +253,16 @@ impl AmdCard {
         }
         Some(read_word(self.device.join("gpu_busy_percent"))?.parse::<f64>().ok()?.clamp(0.0, 100.0))
     }
+
+    /// Watts and degrees Celsius. Which file has the watts depends on the card.
+    fn power_and_heat(&self) -> (Option<f64>, Option<f64>) {
+        if suspended(&self.device) {
+            return (None, None);
+        }
+        let monitor = fs::read_dir(self.device.join("hwmon")).into_iter().flatten().flatten().next().map(|entry| entry.path());
+        let read = |file| read_word(monitor.as_ref()?.join(file))?.parse::<f64>().ok();
+        (read("power1_average").or_else(|| read("power1_input")).map(|w| w / 1e6), read("temp1_input").map(|t| t / 1000.0))
+    }
 }
 
 /// Cards of the `amdgpu` driver. The older `radeon` one has no load to read.
@@ -249,7 +309,7 @@ impl Nvidia {
             return Self::Asleep;
         }
         Command::new("nvidia-smi")
-            .args(["--query-gpu=name,utilization.gpu", "--format=csv,noheader,nounits"])
+            .args(["--query-gpu=name,utilization.gpu,power.draw,temperature.gpu", "--format=csv,noheader,nounits"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -258,34 +318,23 @@ impl Nvidia {
     }
 
     fn answer(self) -> Vec<Gpu> {
-        let mut child = match self {
+        let child = match self {
             Self::Asked(child) => child,
-            Self::Asleep => return vec![Gpu { name: "NVIDIA GPU".into(), pct: 0.0 }],
+            Self::Asleep => return vec![Gpu { name: "NVIDIA GPU".into(), pct: 0.0, watts: None, temp: None }],
             Self::None => return vec![],
         };
-        let start = Instant::now();
-        // A line per GPU fits in the pipe, so it can't be stuck waiting to be read.
-        while matches!(child.try_wait(), Ok(None)) {
-            if start.elapsed() > NVIDIA_WAIT {
-                let _ = child.kill(); // not waited for: with a hung driver it may never end
-                return vec![];
-            }
-            sleep(Duration::from_millis(10));
-        }
-        let mut text = String::new();
-        if let Some(mut out) = child.stdout.take() {
-            let _ = out.read_to_string(&mut text);
-        }
-        nvidia_gpus(&text)
+        nvidia_gpus(&output_within(child, NVIDIA_WAIT).unwrap_or_default())
     }
 }
 
-/// Lines such as `NVIDIA GeForce RTX 3090, 12`, or `[N/A]` for a GPU that can't say.
+/// Lines such as `NVIDIA GeForce RTX 3090, 12, 254.45, 75`, with `[N/A]` for what a GPU can't say.
 fn nvidia_gpus(text: &str) -> Vec<Gpu> {
     text.lines()
         .filter_map(|line| {
-            let (name, pct) = line.rsplit_once(',')?;
-            Some(Gpu { name: name.trim().to_owned(), pct: pct.trim().parse::<f64>().ok()?.clamp(0.0, 100.0) })
+            let mut parts = line.rsplitn(4, ',').map(str::trim); // from the end, since a name may have commas
+            let (temp, watts, pct, name) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            let pct = pct.parse::<f64>().ok()?.clamp(0.0, 100.0);
+            Some(Gpu { name: name.to_owned(), pct, watts: watts.parse().ok(), temp: temp.parse().ok() })
         })
         .collect()
 }
@@ -405,14 +454,44 @@ mod tests {
         let cards = amd_cards(&sys.0, "# Names\n1.0.0\n744C,\tCC,\tAMD Radeon RX 7900 XT\n744C,\tC8,\tAMD Radeon RX 7900 XTX\n");
         let got: Vec<_> = cards.iter().map(|card| (card.name.as_str(), card.busy())).collect();
         assert_eq!(got, [("AMD Radeon Graphics", Some(0.0)), ("AMD Radeon RX 7900 XTX", Some(37.0))]);
+        assert_eq!(cards[1].power_and_heat(), (None, None));
+        let monitor = |at, watts| sys.device(at, &[(watts, "254000000"), ("temp1_input", "75000")]);
+        monitor("class/drm/card10/device/hwmon/hwmon4", "power1_average");
+        monitor("class/drm/card2/device/hwmon/hwmon5", "power1_input");
+        assert_eq!(cards[1].power_and_heat(), (Some(254.0), Some(75.0)));
+        assert_eq!(cards[0].power_and_heat(), (None, None), "asleep");
         assert!(amd_cards(Path::new("/nowhere"), "").is_empty());
     }
 
     #[test]
+    fn intel_processors_find_their_temperature_by_number() {
+        let sys = FakeSys::new("coretemp");
+        let intel = |label, input| [("name", "coretemp"), ("temp1_label", label), ("temp1_input", input), ("temp2_label", "Core 0"), ("temp2_input", "99000")];
+        sys.device("class/hwmon/hwmon2", &intel("Package id 1", "51000"));
+        sys.device("class/hwmon/hwmon3", &intel("Package id 0", "43500"));
+        sys.device("class/hwmon/hwmon0", &[("name", "nvme"), ("temp1_input", "70000")]);
+        let packages = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(cpu_temps(&sys.0, &packages(&["0", "1", "2"])), [Some(43.5), Some(51.0), None]);
+        assert_eq!(cpu_temps(Path::new("/nowhere"), &packages(&["0"])), [None]);
+    }
+
+    #[test]
+    fn amd_processors_take_their_temperatures_in_order() {
+        let sys = FakeSys::new("k10temp");
+        let one = ["0".to_string()];
+        sys.device("class/hwmon/hwmon1", &[("name", "k10temp"), ("temp1_label", "Tctl"), ("temp1_input", "77000"), ("temp2_label", "Tdie"), ("temp2_input", "50000")]);
+        assert_eq!(cpu_temps(&sys.0, &one), [Some(50.0)]);
+        sys.device("class/hwmon/hwmon2", &[("name", "k10temp"), ("temp1_label", "Tctl"), ("temp1_input", "62000")]);
+        assert_eq!(cpu_temps(&sys.0, &one), [Some(62.0)]);
+        assert_eq!(cpu_temps(&sys.0, &["0".to_string(), "1".to_string()]), [Some(50.0), Some(62.0)]);
+    }
+
+    #[test]
     fn nvidia_lines_become_gpus() {
-        let got = nvidia_gpus("NVIDIA GeForce RTX 3090, 12\nTesla, odd name, 100\nNVIDIA Old, [N/A]\nNo devices were found\n");
-        let got: Vec<_> = got.iter().map(|gpu| (gpu.name.as_str(), gpu.pct)).collect();
-        assert_eq!(got, [("NVIDIA GeForce RTX 3090", 12.0), ("Tesla, odd name", 100.0)]);
+        let got = nvidia_gpus("NVIDIA GeForce RTX 3090, 12, 254.45, 75\nTesla, odd name, 100, [N/A], 60\nNVIDIA Old, [N/A], 9, 9\nNo devices were found\n");
+        let got: Vec<_> = got.iter().map(|gpu| (gpu.name.as_str(), gpu.pct, gpu.watts, gpu.temp)).collect();
+        let odd = ("Tesla, odd name", 100.0, None, Some(60.0));
+        assert_eq!(got, [("NVIDIA GeForce RTX 3090", 12.0, Some(254.45), Some(75.0)), odd]);
     }
 
     #[test]

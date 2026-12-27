@@ -28,8 +28,8 @@ Sizes are in units of 1024: one decimal below 100 GB, none above, and TB with on
 
 **The cards** open to the right of the sidebar, vertically centered on the row: 480px wide, 16px padding, radius 10, `popover` background, 1px `border`, medium shadow, 12px left clearance.
 
-- **CPU**: a title line (pulse icon, `AMD RYZEN THREADRIPPER 2950X · 16 CORES` in 10.5px semibold capitals, a hairline to the edge). Below it an equalizer with one band per physical core: 16 segments of 5px with 2px gaps, green for the lowest 10, yellow for the next 4, red for the top 2, unlit ones in faint `border`, and a faint peak segment above each band. To its right the percentage in 30px JetBrains Mono, `% busy`, and `top core 42%`. Under both, a 28px strip of 3px columns: the last 112 readings, oldest first. Above 48 cores, neighbors share a band, which shows the busiest of them. With two processors each has its own title (`· CPU 1 OF 2 · 32 CORES`), equalizer and percentage, over one strip for both. With more, there is one title (`· 4 CPUS`) and a 22px line for each: `CPU 1 · 16 cores`, a 22-segment meter, percentage.
-- **GPU**: the same title and equalizer for each GPU, but the bands are its last 20 readings, since no system reports the load of a GPU's own cores. The title ends in how long they span, such as `· last 42 seconds`. With two GPUs, each title also says `· GPU 1 OF 2`. With more, there is one title (`3 GPUS`) and a line for each, as for processors, over a strip of the busiest GPU's last 112 readings. Each line has the GPU's number and name, as in `GPU 1 · Quadro RTX 8000`; the number comes first so a long name can't cut it off.
+- **CPU**: a title line (pulse icon, `AMD RYZEN THREADRIPPER 2950X · 16 CORES` in 10.5px semibold capitals, a hairline to the edge). Below it an equalizer with one band per physical core: 16 segments of 5px with 2px gaps, green for the lowest 10, yellow for the next 4, red for the top 2, unlit ones in faint `border`, and a faint peak segment above each band. To its right the percentage in 30px JetBrains Mono, as in `48%`, and `top core 42%`, with the temperature such as `43 °C` on a line of its own under that, in the same style, where the system gives one. Under both, a 28px strip of 3px columns: the last 112 readings, oldest first. Above 48 cores, neighbors share a band, which shows the busiest of them. With two processors each has its own title (`· CPU 1 OF 2 · 32 CORES`), equalizer and percentage, over one strip for both. With more, there is one title (`· 4 CPUS`) and a 22px line for each: `CPU 1 · 16 cores · 43 °C`, a 12-segment meter, percentage.
+- **GPU**: the same title and equalizer for each GPU, but the bands are its last 20 readings, since no system reports the load of a GPU's own cores. The title ends in how long they span, such as `· last 42 seconds`. Under the percentage, as in `48%`, is `254 W · 75 °C`, or as much of it as the driver gives. With two GPUs, each title also says `· GPU 1 OF 2`. With more, there is one title (`3 GPUS`) and a line for each, as for processors, over a strip of the busiest GPU's last 112 readings. Each line has the GPU's number and name, as in `GPU 1 · Quadro RTX 8000 (254 W · 75 °C)`; a name too long is cut, but not the number before it or the brackets after it.
 
 ![Left, the CPU card with two processors. Right, the GPU card with four GPUs](preview-multi.png)
 
@@ -65,13 +65,13 @@ The mod corrects `px` itself. It takes no `props`, uses no shipped mods, and has
 
 From `herdr` it uses `appHome`, `checking`, `exec`, `layout`, `machines`, `run`, `setShared`, `shared`, `spaces`, `theme` and `window`; from `gpui-base`, `h_flex`, `v_flex` and `HoverCard`. Its one command is `layout.resize {id, px}`. Its one shared key is `koostik-stats.folded`.
 
-**Programs it runs.** `herdr-stats sample 1000`, on this computer or, with `exec(..., {on: machine})`, the copy installed on another. There it goes through `sh -c`, or `cmd /c` if `sh` can't start. The sampler itself runs `nvidia-smi` on Linux and `/usr/sbin/ioreg` on macOS. Nothing uses the network apart from Herdr's own connection to your machines, and nothing needs administrator rights.
+**Programs it runs.** `herdr-stats sample 1000`, on this computer or, with `exec(..., {on: machine})`, the copy installed on another. There it goes through `sh -c`, or `cmd /c` if `sh` can't start. The sampler itself runs `nvidia-smi` on Windows and Linux, and `/usr/sbin/ioreg` on macOS. Nothing uses the network apart from Herdr's own connection to your machines and LibreHardwareMonitor on the same computer, and nothing needs administrator rights.
 
 **The sampler** is a small Rust program (crates: `serde`, `serde_json`, `libc`, `windows`, `windows-sys`). `sample [ms]` prints one line of JSON. Percentages are 0 to 100 and sizes are bytes:
 
 ```json
 {"host":"studio","cpu_name":"AMD Ryzen Threadripper 2950X","cpu":3.6,"cores":[1.8,26.7],
- "processors":[{"pct":3.6,"cores":2}], "mem":{"used":16320875725,"total":137304055808},"gpus":[{"name":"NVIDIA GeForce RTX 3090","pct":3.0}],
+ "processors":[{"pct":3.6,"cores":2,"temp":43.0}], "mem":{"used":16320875725,"total":137304055808},"gpus":[{"name":"NVIDIA GeForce RTX 3090","pct":3.0,"watts":30.6,"temp":49.0}],
  "disks":[{"name":"C:","used":165854552064,"total":998955282432}]}
 ```
 
@@ -80,11 +80,13 @@ From `herdr` it uses `appHome`, `checking`, `exec`, `layout`, `machines`, `run`,
 | CPU | `GetSystemTimes` | `/proc/stat` | `host_processor_info` |
 | Cores | `Processor Information` counters, grouped with `GetLogicalProcessorInformationEx` | `/proc/stat`, grouped by `thread_siblings_list` | `host_processor_info`, grouped by `hw.physicalcpu` |
 | Processors | `RelationProcessorPackage` | `physical_package_id` | always one |
+| CPU temperature | LibreHardwareMonitor's `data.json`, if it runs | `/sys/class/hwmon`: `coretemp`, `k10temp`, `zenpower`, `cpu_thermal` | Apple silicon: average of the SMC's `Te??` and `Tp??` sensors |
 | Memory | `GlobalMemoryStatusEx` | `MemTotal` less `MemAvailable` | `host_statistics64`: app, wired and compressed |
 | GPU | `GPU Engine` counters, names from DXGI | `nvidia-smi`; `gpu_busy_percent` for `amdgpu` | `Device Utilization %` from `ioreg` |
+| GPU watts, temperature | `nvidia-smi`, matched by PCI address (not on battery); else temperature only, from `D3DKMTQueryAdapterInfo` | `nvidia-smi`; `hwmon` files for `amdgpu` | Apple silicon: IOReport's `GPU Energy`, the SMC's `Tg??` sensors |
 | Disks | fixed drives, `GetDiskFreeSpaceExW` | `/proc/self/mountinfo` and `statvfs` | `statfs` of `/` |
 
-A core is as busy as its busiest thread. `cores` lists one processor's after another's, and each entry of `processors` says how many are its own. The GPU row is the busiest GPU, and on Windows a GPU is as busy as its busiest engine, summed over processes.
+A core is as busy as its busiest thread. `cores` lists one processor's after another's, and each entry of `processors` says how many are its own. `temp` is in degrees Celsius, and absent where the system gives none, as are a GPU's `watts` and `temp`. The GPU row is the busiest GPU, and on Windows a GPU is as busy as its busiest engine, summed over processes.
 
 **Installing this build.** With Herdr open, run `cargo run --release -- install` in this folder. It copies the mod and the sampler, clones the shown layout if it is one Herdr ships (`main` becomes `main-stats`), adds the block and switches to it. `uninstall` takes the block and the mod out again. To do it by hand: `cargo build --release`, copy `mods/koostik-stats/` to Herdr's `mods/`, put the built program inside it, and add the block above. On Linux and macOS also change `herdr-stats.exe` to `herdr-stats` in the copied `main.js`.
 
@@ -105,7 +107,9 @@ A core is as busy as its busiest thread. `cores` lists one processor's after ano
 - **On Linux, one disk can be mounted many times** (btrfs, bind mounts). List each once, at its shortest path, without loop devices, `/boot` or removable drives.
 - **Replacing the sampler while it runs:** Windows locks the file, and macOS kills a program whose file is overwritten. Copy beside it, then rename.
 - **Other machines** need the mod installed too, in Herdr's usual folder. Commands there start in the home folder without a shell, and the system isn't known, so try `sh` and then `cmd`. Exit code 127 means not installed.
-- **Limits:** Intel GPUs on Linux, and NVIDIA cards on `nouveau`, aren't read. macOS shows only the built-in disk, Windows only drives with a letter. Several processors or GPUs were tested only with simulated readings. AMD on Linux was tested with simulated files, not a real card, and Intel Macs only by compiling. The panel hasn't been seen in Herdr on a Linux desktop.
+- **Windows has no CPU temperature for ordinary programs.** Tools that show it install a driver. Its ACPI thermal zones are often missing, or measure something else, so don't pass them off as the processor's. Ask LibreHardwareMonitor's web server (`http://127.0.0.1:8085/data.json`, off by default; port in the `.config` beside the program), and only while `LibreHardwareMonitor.exe` runs. WMI is gone since its 0.9.5. Its values are text, in °C or °F as its user chose.
+- **Apple doesn't document its temperature sensors.** The SMC (`AppleSMC` in IOKit) can be read without rights, but the names differ between chips. Leave out readings of 0, from sleeping cores, and show nothing if there is no `Tp` sensor. Tested only on an M4 Max.
+- **Limits:** Intel GPUs on Linux, and NVIDIA cards on `nouveau`, aren't read. macOS shows only the built-in disk, Windows only drives with a letter. Several processors or GPUs were tested on a real Linux server, but only with simulated readings on Windows. AMD on Linux, processor temperature included, was tested with simulated files, not a real card, and Intel Macs only by compiling. The panel hasn't been seen in Herdr on a Linux desktop.
 - It assumes a layout with a column whose id is `sidebar`. The installer refuses one without it.
 
 ## Done when
