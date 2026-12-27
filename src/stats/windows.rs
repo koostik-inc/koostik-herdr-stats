@@ -15,14 +15,14 @@ use windows_sys::Win32::{
         },
         Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW},
         SystemInformation::{
-            GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationProcessorCore,
+            ComputerNameDnsHostname, GetComputerNameExW, GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationProcessorCore,
             SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
         },
         Threading::GetSystemTimes,
     },
 };
 
-use super::{CpuTimes, Disk, Gpu, Reading, Space, short_cpu_name};
+use super::{CpuTimes, Disk, Gpu, Reading, Space, short_cpu_name, short_host_name};
 
 const DRIVE_FIXED: u32 = 3;
 
@@ -33,6 +33,7 @@ pub fn sample(period: Duration) -> io::Result<Reading> {
     let cpu = CpuTimes::now()?.percent_since(&before);
     counters.collect();
     Ok(Reading {
+        host: host_name(),
         cpu_name: short_cpu_name(&cpu_name()),
         cpu,
         cores: cores(&core_masks(), &threads(Counters::values(counters.threads))),
@@ -53,6 +54,16 @@ impl CpuTimes {
         let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
         Ok(Self { idle: ticks(idle), total: ticks(kernel) + ticks(user) })
     }
+}
+
+fn host_name() -> String {
+    let mut name = [0u16; 256];
+    let mut len = name.len() as u32;
+    // SAFETY: `len` is the buffer's length, and becomes the name's.
+    if unsafe { GetComputerNameExW(ComputerNameDnsHostname, name.as_mut_ptr(), &mut len) } == 0 {
+        return String::new();
+    }
+    short_host_name(&String::from_utf16_lossy(&name[..len as usize]))
 }
 
 fn cpu_name() -> String {

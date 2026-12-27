@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{CpuTimes, Disk, Gpu, Reading, Space, short_cpu_name};
+use super::{CpuTimes, Disk, Gpu, Reading, Space, host_name, short_cpu_name};
 
 const SYS: &str = "/sys";
 /// AMD's names by chip, part of Mesa's libdrm.
@@ -43,6 +43,7 @@ pub fn sample(period: Duration) -> io::Result<Reading> {
         .collect();
     gpus.extend(nvidia.answer());
     Ok(Reading {
+        host: host_name(),
         cpu_name: short_cpu_name(&cpu_name(&fs::read_to_string("/proc/cpuinfo").unwrap_or_default())),
         cpu: whole(&after)?.percent_since(&whole(&before)?),
         cores: cores(&before, &after, core_of),

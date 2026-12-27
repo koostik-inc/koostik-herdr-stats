@@ -41,6 +41,7 @@ const REMOTE = [
 // What is known of one machine. Kept while another is shown, so its past is there on the way back.
 const unread = (machine) => ({
   machine,
+  host: machine, // its name; this computer's comes with a reading
   groups: [], // none until its first reading
   error: null,
   stale: true, // shown again, but not measured again yet
@@ -131,6 +132,7 @@ export default class Stats extends View {
           const reading = JSON.parse(await this.sample(of));
           this.update(of, cx, () => {
             this.record(of, reading);
+            of.host = of.machine ?? reading.host;
             of.groups = toGroups(reading);
             of.error = null;
             of.stale = false;
@@ -178,7 +180,7 @@ export default class Stats extends View {
 
   // A redraw repaints the whole window, so skip it when nothing on screen changes.
   update(of, cx, change) {
-    const seen = () => JSON.stringify(folded() ? near(of.groups) : [of.groups, of.error, of.stale]);
+    const seen = () => JSON.stringify(folded() ? [near(of.groups), of.host] : [of.host, of.groups, of.error, of.stale]);
     const before = seen();
     change();
     if (of.machine === here() && (this.open || seen() !== before)) cx.notify();
@@ -276,12 +278,12 @@ export default class Stats extends View {
   }
 
   header(t) {
-    const shut = folded(), narrow = this.narrow();
+    const shut = folded(), narrow = this.narrow(), { host } = this.now;
     return h_flex().id("stats-toggle").h(HEADER).items_center().rounded(8).cursor_pointer().text_size(11.5).text_color(t.dim)
       .px(narrow ? 0 : 10).gap(narrow ? 2 : 8).when(narrow, (el) => el.justify_center())
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click(() => setShared(FOLDED_KEY, !shut))
-      .when(!narrow, (el) => el.child(div().flex_1().min_w(0).truncate().child(this.now.machine ?? "Computer")))
+      .when(!narrow, (el) => el.child(div().flex_1().min_w(0).truncate().child(host ? `Computer (${host})` : "Computer")))
       // The dot an agent list uses for an agent that needs you, in red.
       .when(shut && near(this.now.groups), (el) => el.child(div().size(7).mx(3).flex_none().rounded(4).bg(t.ansi1)))
       .child(svg(`mods/${MOD}/chevron-${shut ? "right" : "down"}.svg`).size(11).flex_none());

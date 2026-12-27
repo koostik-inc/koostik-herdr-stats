@@ -17,6 +17,8 @@ pub use windows::sample;
 
 #[derive(Serialize)]
 pub struct Reading {
+    /// The computer's name, without a domain; empty if the system does not say.
+    host: String,
     /// Such as `AMD Ryzen Threadripper 2950X`; empty if the system does not say.
     cpu_name: String,
     /// Percent, 0 to 100.
@@ -66,6 +68,22 @@ impl CpuTimes {
     }
 }
 
+/// `studio.local` is `studio`.
+fn short_host_name(name: &str) -> String {
+    name.split('.').next().unwrap_or_default().to_string()
+}
+
+#[cfg(unix)]
+fn host_name() -> String {
+    let mut name = [0u8; 256];
+    // SAFETY: the buffer is as long as stated. Its last byte is left out, so it always ends in a zero.
+    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) } != 0 {
+        return String::new();
+    }
+    let end = name.iter().position(|b| *b == 0).unwrap_or(0);
+    short_host_name(&String::from_utf8_lossy(&name[..end]))
+}
+
 /// Without the trademarks, core count, clock and built-in graphics that makers add.
 fn short_cpu_name(name: &str) -> String {
     let name = name.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
@@ -105,8 +123,16 @@ mod tests {
     }
 
     #[test]
+    fn host_names_lose_their_domain() {
+        for (full, short) in [("studio.local", "studio"), ("dev-pc", "dev-pc"), ("", "")] {
+            assert_eq!(short_host_name(full), short);
+        }
+    }
+
+    #[test]
     fn reads_this_computer() {
         let r = sample(Duration::from_millis(200)).unwrap();
+        assert!(!r.host.is_empty());
         assert!((0.0..=100.0).contains(&r.cpu));
         let threads: usize = std::thread::available_parallelism().unwrap().into();
         assert!(!r.cores.is_empty() && r.cores.len() <= threads);

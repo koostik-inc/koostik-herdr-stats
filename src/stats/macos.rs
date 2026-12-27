@@ -2,7 +2,7 @@
 
 use std::{ffi::CStr, io, mem::size_of, process::Command, ptr::null_mut, thread::sleep, time::Duration};
 
-use super::{CpuTimes, Disk, Gpu, Reading, Space, short_cpu_name};
+use super::{CpuTimes, Disk, Gpu, Reading, Space, host_name, short_cpu_name};
 
 pub fn sample(period: Duration) -> io::Result<Reading> {
     let before = threads()?;
@@ -13,6 +13,7 @@ pub fn sample(period: Duration) -> io::Result<Reading> {
     let physical = number(c"hw.physicalcpu").unwrap_or(0) as usize;
     let per_core = busy.len().checked_div(physical).unwrap_or(1).max(1);
     Ok(Reading {
+        host: host_name(),
         cpu_name: short_cpu_name(&text(c"machdep.cpu.brand_string").unwrap_or_default()),
         cpu: sum(&after).percent_since(&sum(&before)),
         // A core is as busy as its busiest thread, so one flat-out thread shows as a full core.
