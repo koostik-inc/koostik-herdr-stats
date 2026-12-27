@@ -30,6 +30,8 @@ The look follows [claude-usage](https://github.com/victor-falcon/herdr-mods/tree
 by Víctor Falcón, and the cards [herdr-vitals](https://github.com/mrolafsson/herdr-vitals)
 by Hjortur Stefan Olafsson (both MIT, see `THIRD-PARTY.txt`).
 
+`RECIPE.md` is the brief to build it from scratch.
+
 ## Install
 
 With the Herdr app open:
@@ -55,7 +57,7 @@ The app only loads JavaScript mods, so there are two parts:
 
 - `src/`: the Rust program. `herdr-stats sample` prints one reading as JSON;
   `install` and `uninstall` manage the app's files.
-- `mod/`: the view, embedded in the program. It runs `sample` and draws the bars.
+- `mods/koostik-stats/`: the view, embedded in the program. It runs `sample` and draws the bars.
 
 Each system has its own reader in `src/stats/`:
 

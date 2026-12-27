@@ -18,12 +18,12 @@ use crate::layout::{self, MOD};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const FILES: [(&str, &str); 6] = [
-    ("card.js", include_str!("../mod/card.js")),
-    ("chevron-down.svg", include_str!("../mod/chevron-down.svg")),
-    ("chevron-right.svg", include_str!("../mod/chevron-right.svg")),
-    ("main.js", include_str!("../mod/main.js")),
-    ("mod.json", include_str!("../mod/mod.json")),
-    ("pulse.svg", include_str!("../mod/pulse.svg")),
+    ("card.js", include_str!("../mods/koostik-stats/card.js")),
+    ("chevron-down.svg", include_str!("../mods/koostik-stats/chevron-down.svg")),
+    ("chevron-right.svg", include_str!("../mods/koostik-stats/chevron-right.svg")),
+    ("main.js", include_str!("../mods/koostik-stats/main.js")),
+    ("mod.json", include_str!("../mods/koostik-stats/mod.json")),
+    ("pulse.svg", include_str!("../mods/koostik-stats/pulse.svg")),
 ];
 /// What `main.js` runs on Windows. Elsewhere `EXE` is written in its place.
 const WINDOWS_EXE: &str = "herdr-stats.exe";
