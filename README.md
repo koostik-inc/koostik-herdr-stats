@@ -33,7 +33,8 @@ Readings refresh about every two to three seconds, and pause while the window is
 
 The CPU bar is all processors together, the GPU bar is the busiest card, and a core is as busy as its busiest thread.
 Disks are the fixed drives on Windows and the built-in disk on a Mac. On Linux they are the built-in disks, by where they are mounted; removable and network drives,
-`/boot` and read-only images are left out.
+`/boot` and read-only images are left out. A ZFS pool is one disk, whose used space is that of its mounted datasets:
+snapshots and unmounted datasets aren't counted.
 
 ## Install
 
@@ -133,6 +134,7 @@ Not tested:
 - AMD processors' temperature and AMD cards on Linux, other than with simulated files
 - temperatures and watts on Macs other than an M4 Max
 - Intel Macs, other than by compiling
+- a real ZFS pool, only made-up lists of mounts
 - the panel in Herdr on a Linux desktop
 
 ## License

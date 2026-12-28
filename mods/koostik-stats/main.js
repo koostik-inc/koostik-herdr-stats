@@ -5,6 +5,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, HoverCard } from "gpui-base";
 import { appHome, checking, exec, layout, machines, run, setShared, shared, spaces, theme, window } from "herdr";
 import { HISTORY, RECENT, bandsOf, card, meters, nextPeaks, section, strip, title } from "./card.js";
+import { diskLabels } from "./labels.js";
 
 const MOD = "koostik-stats";
 const FOLDED_KEY = `${MOD}.folded`;
@@ -57,9 +58,6 @@ const unread = (machine) => ({
   times: [], // when each of the last RECENT readings came
 });
 
-// `C:`, `/` or `/home` as they are, and `/mnt/data` as `data`, for which there is room.
-const diskLabel = (name) => (name.lastIndexOf("/") > 0 ? name.slice(name.lastIndexOf("/") + 1) : name);
-
 // A row with `card` shows one on hover, so it has no tip.
 function toGroups({ cpu, cores, mem, gpus, disks }) {
   const gpu = gpus.length ? clamp(Math.max(...gpus.map((g) => g.pct))) : null;
@@ -67,6 +65,7 @@ function toGroups({ cpu, cores, mem, gpus, disks }) {
     label, pct: clamp(percent(v.used, v.total)), note: size(v.used),
     tip: `${name}: ${size(v.used)} of ${size(v.total)} used, ${size(v.total - v.used)} free`,
   });
+  const labels = diskLabels(disks.map((d) => d.name));
   return [
     { name: "System", badge: size(mem.total), tip: "Processor, memory and graphics", rows: [
       { label: "CPU", pct: clamp(cpu), note: "", card: cores.length > 0, tip: "Processor use" },
@@ -74,7 +73,7 @@ function toGroups({ cpu, cores, mem, gpus, disks }) {
       { label: "GPU", pct: gpu, note: "", card: gpus.length > 0, tip: "No GPU reading on this computer" },
     ] },
     { name: "Disks", badge: size(disks.reduce((sum, d) => sum + d.total, 0)), tip: "Space used on each drive",
-      rows: disks.map((d) => space(diskLabel(d.name), `Disk ${d.name.replace(":", "")}`, d)) },
+      rows: disks.map((d, i) => ({ ...space(labels[i], `Disk ${d.name.replace(":", "")}`, d), id: d.name })) },
   ].filter((g) => g.rows.length);
 }
 
@@ -223,7 +222,7 @@ export default class Stats extends View {
   }
 
   row(t, r) {
-    return this.withCard(t, r, h_flex().id(`stat-${r.label}`).h(ROW).px(10).gap(8).items_center().text_size(11)
+    return this.withCard(t, r, h_flex().id(`stat-${r.id ?? r.label}`).h(ROW).px(10).gap(8).items_center().text_size(11)
       .when(Boolean(r.card), (el) => el.rounded(6).hover((s) => s.bg(t.hover)))
       .when(!r.card, (el) => el.tooltip(r.tip))
       .child(div().w(44).flex_none().truncate().text_color(t.dim).child(r.label))
@@ -297,7 +296,7 @@ export default class Stats extends View {
 
   // On the rail there is only room for a label over a thin bar.
   railRow(t, r) {
-    return this.withCard(t, r, v_flex().id(`stat-${r.label}`).h(ROW).px(6).gap(2).justify_center()
+    return this.withCard(t, r, v_flex().id(`stat-${r.id ?? r.label}`).h(ROW).px(6).gap(2).justify_center()
       .when(!r.card, (el) => el.tooltip(this.now.error ?? `${r.label} ${r.pct ?? "—"}% · ${r.tip}`))
       .child(div().text_size(9).line_height(10).truncate().text_color(t.dim).child(r.label === "Memory" ? "MEM" : r.label))
       .child(this.bar(t, r.pct, 3)));

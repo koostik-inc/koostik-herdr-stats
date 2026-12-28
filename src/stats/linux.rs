@@ -166,32 +166,50 @@ fn memory(meminfo: &str) -> io::Result<Space> {
 }
 
 fn disks(mountinfo: &str) -> Vec<Disk> {
-    mounts(mountinfo)
-        .into_iter()
-        .filter_map(|name| {
-            let path = CString::new(name.as_str()).ok()?;
-            // SAFETY: a NUL-terminated path, and a plain C struct for which all zeroes is valid.
-            let stat = unsafe {
-                let mut stat: libc::statvfs = std::mem::zeroed();
-                if libc::statvfs(path.as_ptr(), &mut stat) != 0 {
-                    return None;
-                }
-                stat
-            };
-            // As `df` does: what is set aside for root is neither used nor free. The types differ between systems.
-            #[allow(clippy::unnecessary_cast)]
-            let (block, blocks, free, available) =
-                (stat.f_frsize as u64, stat.f_blocks as u64, stat.f_bfree as u64, stat.f_bavail as u64);
-            let used = blocks.saturating_sub(free) * block;
-            let total = used + available * block;
-            (total > 0).then_some(Disk { name, space: Space { used, total } })
-        })
-        .collect()
+    let disk = |disk: Mounted| {
+        let space = together(disk.parts.iter().filter_map(|(_, at)| used_and_available(at)));
+        (space.total > 0).then_some(Disk { name: disk.at, space })
+    };
+    mounts(mountinfo).into_iter().filter_map(disk).collect()
 }
 
-/// Where each built-in disk is mounted, once per disk however often it is mounted (btrfs subvolumes, bind mounts).
-fn mounts(mountinfo: &str) -> Vec<String> {
-    let mut found: Vec<(String, String)> = vec![];
+/// Bytes, as `df` counts them: what is set aside for root is neither used nor available.
+fn used_and_available(at: &str) -> Option<(u64, u64)> {
+    let path = CString::new(at).ok()?;
+    // SAFETY: a NUL-terminated path, and a plain C struct for which all zeroes is valid.
+    let stat = unsafe {
+        let mut stat: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(path.as_ptr(), &mut stat) != 0 {
+            return None;
+        }
+        stat
+    };
+    // The types differ between systems.
+    #[allow(clippy::unnecessary_cast)]
+    let (block, blocks, free, available) =
+        (stat.f_frsize as u64, stat.f_blocks as u64, stat.f_bfree as u64, stat.f_bavail as u64);
+    Some((blocks.saturating_sub(free) * block, available * block))
+}
+
+/// A disk's parts, each given as (used, available). Each says what it uses itself, but they share what is available,
+/// of which a quota may let some have less.
+fn together(parts: impl Iterator<Item = (u64, u64)>) -> Space {
+    let (used, available) = parts.fold((0, 0), |(used, most), (own, available)| (used + own, most.max(available)));
+    Space { used, total: used + available }
+}
+
+/// A built-in disk that is in use.
+struct Mounted {
+    disk: String,
+    /// The shortest path it is mounted at.
+    at: String,
+    /// Its parts, each with one of its paths. Only a ZFS pool has several: its datasets.
+    parts: Vec<(String, String)>,
+}
+
+/// Each built-in disk once, however often it is mounted (btrfs subvolumes, bind mounts).
+fn mounts(mountinfo: &str) -> Vec<Mounted> {
+    let mut found: Vec<Mounted> = vec![];
     for line in mountinfo.lines() {
         // id parent major:minor root MOUNT OPTIONS [tags] - TYPE SOURCE options
         let Some((mount, disk)) = line.split_once(" - ") else { continue };
@@ -199,7 +217,7 @@ fn mounts(mountinfo: &str) -> Vec<String> {
         let disk: Vec<&str> = disk.split(' ').collect();
         let ([_, _, _, _, at, options, ..], [kind, source, ..]) = (&mount[..], &disk[..]) else { continue };
         let at = unescape(at);
-        let source = match *kind {
+        let disk = match *kind {
             "zfs" => source.split('/').next().unwrap_or(source), // the pool, which its datasets share
             _ if source.starts_with("/dev/") && !source.starts_with("/dev/loop") => source,
             _ => continue,
@@ -209,15 +227,21 @@ fn mounts(mountinfo: &str) -> Vec<String> {
         if at != "/" && (read_only || ["/boot", "/efi", "/etc", "/media", "/run"].into_iter().any(within)) {
             continue;
         }
-        match found.iter_mut().find(|(other, _)| other == source) {
-            Some((_, shortest)) if at.len() < shortest.len() => *shortest = at,
-            Some(_) => {}
-            None => found.push((source.to_owned(), at)),
+        let part = (source.to_string(), at.clone());
+        match found.iter_mut().find(|other| other.disk == disk) {
+            Some(known) => {
+                if at.len() < known.at.len() {
+                    known.at = at;
+                }
+                if known.parts.iter().all(|(other, _)| other != source) {
+                    known.parts.push(part);
+                }
+            }
+            None => found.push(Mounted { disk: disk.to_owned(), at, parts: vec![part] }),
         }
     }
-    let mut mounts: Vec<String> = found.into_iter().map(|(_, at)| at).collect();
-    mounts.sort();
-    mounts
+    found.sort_by(|a, b| a.at.cmp(&b.at));
+    found
 }
 
 /// Mount points have spaces and such as three octal digits: `/mnt/my\040disk`.
@@ -429,9 +453,33 @@ mod tests {
             line("/tank", "rw", "zfs", "tank"),
             line("/bootcamp", "rw", "ntfs3", "/dev/sdd1"),
         ];
-        assert_eq!(mounts(&info.concat()), ["/", "/bootcamp", "/mnt/my disk", "/tank"]);
+        let at = |info: &str| mounts(info).into_iter().map(|disk| disk.at).collect::<Vec<_>>();
+        assert_eq!(at(&info.concat()), ["/", "/bootcamp", "/mnt/my disk", "/tank"]);
         // A root that can't be written still counts.
-        assert_eq!(mounts(&line("/", "ro", "ext4", "/dev/sda1")), ["/"]);
+        assert_eq!(at(&line("/", "ro", "ext4", "/dev/sda1")), ["/"]);
+    }
+
+    #[test]
+    fn a_pool_is_as_full_as_its_datasets_together() {
+        let line = |at: &str, kind: &str, source: &str| format!("85 69 0:48 / {at} rw shared:1 - {kind} {source} rw\n");
+        let info = [
+            line("/tank/photos", "zfs", "tank/photos"),
+            line("/srv/photos", "zfs", "tank/photos"), // the same one again
+            line("/tank", "zfs", "tank"),
+            line("/home", "btrfs", "/dev/sda2"),
+            line("/", "btrfs", "/dev/sda2"),
+        ];
+        let got = mounts(&info.concat());
+        let parts = |i: usize| got[i].parts.iter().map(|(_, at)| at.as_str()).collect::<Vec<_>>();
+        assert_eq!((got.len(), parts(0), parts(1)), (2, vec!["/home"], vec!["/tank/photos", "/tank"]));
+
+        let space = |parts: &[(u64, u64)]| {
+            let space = together(parts.iter().copied());
+            (space.used, space.total)
+        };
+        assert_eq!(space(&[(1, 100), (800, 100), (99, 20)]), (900, 1000));
+        assert_eq!(space(&[(30, 70)]), (30, 100));
+        assert_eq!(space(&[]), (0, 0));
     }
 
     #[test]

@@ -18,7 +18,7 @@ Top to bottom, on a sidebar at least 160px wide:
 2. **System**, a 22px group title in 12px `foreground`, with a badge (10px `dim` on `hover`, radius 4) holding total memory, such as `128 GB`.
 3. Rows **CPU**, **Memory** and **GPU**, 20px each, 1px apart, 11px text. Left to right, with 8px gaps: label (44px, `dim`), bar (fills the rest, 4px tall, fully rounded, `border` track), percentage (30px, right-aligned, in the bar's color), note (46px, right-aligned, 10.5px `dim`). Only Memory has a note here: the space used, such as `15.2 GB`. A computer whose GPU can't be read shows `—` and an empty bar.
 4. **Disks**, another group title 6px below, with a badge of total capacity, such as `1.8 TB`.
-5. One row per built-in disk, labelled `C:`, `/`, `/home`, or `data` for `/mnt/data`, with the space used as its note.
+5. One row per built-in disk, labelled `C:`, `/`, `/home`, or `data` for `/mnt/data` (`a/data` for `/mnt/a/data` if another ends alike), with the space used as its note.
 
 Bars and percentages are `ansi2` (green), `ansi3` (yellow) from 75% and `ansi1` (red) from 90%.
 
@@ -60,6 +60,7 @@ The mod corrects `px` itself. It takes no `props`, uses no shipped mods, and has
 
 - `main.js`: the panel, polling and machine switching. One `View` class.
 - `card.js`: the equalizer, strip, meter and card.
+- `labels.js`: the disks' short names.
 - `chevron-down.svg`, `chevron-right.svg` (Lucide) and `pulse.svg`.
 - `herdr-stats.exe` (`herdr-stats` on Linux and macOS): the sampler, built from `src/` and not in the repo.
 
@@ -104,7 +105,8 @@ A core is as busy as its busiest thread. `cores` lists one processor's after ano
 - **Windows puts more than 64 threads in several groups**, and `GetSystemTimes` may cover only one. Average the threads then.
 - **Windows counts its software renderer as a GPU.** Leave out DXGI adapters flagged as software.
 - **On Linux, reading a sleeping laptop GPU wakes it.** Check `power/runtime_status` first and show 0%.
-- **On Linux, one disk can be mounted many times** (btrfs, bind mounts). List each once, at its shortest path, without loop devices, `/boot` or removable drives.
+- **On Linux, one disk can be mounted many times** (btrfs, bind mounts). List each once, at its shortest path, without loop devices, `/boot` or removable drives. A ZFS dataset only counts what it holds itself, so add up the mounted ones of a pool.
+- **On Windows, `subst` gives a folder a drive letter,** which passes for a fixed drive. `QueryDosDeviceW` tells them apart.
 - **Replacing the sampler while it runs:** Windows locks the file, and macOS kills a program whose file is overwritten. Copy beside it, then rename.
 - **Other machines** need the mod installed too, in Herdr's usual folder. Commands there start in the home folder without a shell, and the system isn't known, so try `sh` and then `cmd`. Exit code 127 means not installed.
 - **Windows has no CPU temperature for ordinary programs.** Tools that show it install a driver. Its ACPI thermal zones are often missing, or measure something else, so don't pass them off as the processor's. Ask LibreHardwareMonitor's web server (`http://127.0.0.1:8085/data.json`, off by default; port in the `.config` beside the program), and only while `LibreHardwareMonitor.exe` runs. WMI is gone since its 0.9.5. Its values are text, in °C or °F as its user chose.

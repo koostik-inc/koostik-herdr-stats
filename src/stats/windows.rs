@@ -26,7 +26,7 @@ use windows_sys::Wdk::Graphics::Direct3D::{
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_SUCCESS, FILETIME, LUID},
-    Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives},
+    Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, QueryDosDeviceW},
     System::{
         Performance::{
             PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE,
@@ -143,13 +143,14 @@ fn memory() -> io::Result<Space> {
     Ok(Space { used: status.ullTotalPhys - status.ullAvailPhys, total: status.ullTotalPhys })
 }
 
-/// Every fixed drive with a letter. Ones that can't be read (locked) are left out.
+/// Every fixed drive with a letter. Ones that can't be read (locked) are left out, and so are letters for a folder.
 fn disks() -> Vec<Disk> {
     // SAFETY: no arguments.
     let mask = unsafe { GetLogicalDrives() };
     ('A'..='Z')
         .enumerate()
         .filter(|(bit, _)| mask & (1 << bit) != 0)
+        .filter(|(_, letter)| !is_folder(&device_of(*letter)))
         .filter_map(|(_, letter)| {
             let root = wide(&format!("{letter}:\\"));
             let (mut total, mut free) = (0u64, 0u64);
@@ -164,6 +165,24 @@ fn disks() -> Vec<Disk> {
             })
         })
         .collect()
+}
+
+/// What a drive letter stands for, such as `\Device\HarddiskVolume3`. Empty if Windows doesn't say.
+fn device_of(letter: char) -> String {
+    let name = wide(&format!("{letter}:"));
+    let mut device = [0u16; 1024];
+    // SAFETY: a NUL-terminated name and a buffer of the length given, which the call NUL-terminates.
+    unsafe {
+        if QueryDosDeviceW(name.as_ptr(), device.as_mut_ptr(), device.len() as u32) == 0 {
+            return String::new();
+        }
+        from_wide(device.as_ptr())
+    }
+}
+
+/// Whether `subst` made the letter, for a folder on a drive that is listed itself: `\??\C:\Work`.
+fn is_folder(device: &str) -> bool {
+    device.strip_prefix(r"\??\").is_some_and(|path| path.as_bytes().get(1) == Some(&b':'))
 }
 
 /// The two counters that need a reading at each end of the period.
@@ -432,6 +451,13 @@ mod tests {
         let of = |list: &[(&str, f64)]| loads(list.iter().map(|(n, v)| (n.to_string(), *v)).collect());
         let got = of(&[("0,10", 3.0), ("0,2", 2.0), ("0,_Total", 9.0), ("1,0", 4.0), ("_Total", 9.0), ("0,0", 1.0)]);
         assert_eq!(got, [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn letters_for_folders_are_not_drives() {
+        assert!(is_folder(r"\??\C:\Work") && is_folder(r"\??\D:\"));
+        assert!(!is_folder(r"\Device\HarddiskVolume3") && !is_folder(r"\??\Volume{0a1b}\") && !is_folder(""));
+        assert!(device_of('C').starts_with(r"\Device\"));
     }
 
     #[test]

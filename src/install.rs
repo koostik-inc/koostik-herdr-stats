@@ -17,10 +17,11 @@ use crate::layout::{self, MOD};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const FILES: [(&str, &str); 6] = [
+const FILES: [(&str, &str); 7] = [
     ("card.js", include_str!("../mods/koostik-stats/card.js")),
     ("chevron-down.svg", include_str!("../mods/koostik-stats/chevron-down.svg")),
     ("chevron-right.svg", include_str!("../mods/koostik-stats/chevron-right.svg")),
+    ("labels.js", include_str!("../mods/koostik-stats/labels.js")),
     ("main.js", include_str!("../mods/koostik-stats/main.js")),
     ("mod.json", include_str!("../mods/koostik-stats/mod.json")),
     ("pulse.svg", include_str!("../mods/koostik-stats/pulse.svg")),
@@ -89,9 +90,18 @@ pub fn install() -> Result<()> {
 }
 
 pub fn uninstall() -> Result<()> {
-    let home = app_home()?;
-    for entry in fs::read_dir(home.join("layouts"))? {
-        let file = entry?.path();
+    uninstall_from(&app_home()?)
+}
+
+fn uninstall_from(home: &Path) -> Result<()> {
+    let layouts = match fs::read_dir(home.join("layouts")) {
+        Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
+        // A server without the app has only the program.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e.into()),
+    };
+    for entry in layouts {
+        let file = entry.path();
         if file.extension() != Some(OsStr::new("json")) {
             continue;
         }
@@ -212,4 +222,35 @@ fn retry(mut action: impl FnMut() -> io::Result<()>) -> io::Result<()> {
         sleep(Duration::from_millis(100));
     }
     action()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uninstall_works_with_and_without_layouts() {
+        let home = env::temp_dir().join(format!("herdr-stats-uninstall-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let folder = home.join("mods").join(MOD);
+        let install = || {
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(EXE), "").unwrap();
+        };
+
+        // As on a server without the app.
+        install();
+        uninstall_from(&home).unwrap();
+        assert!(!folder.exists());
+
+        install();
+        let file = home.join("layouts").join("mine.json");
+        fs::create_dir_all(home.join("layouts")).unwrap();
+        write_json(&file, &json!({ "children": [{ "id": "work" }, { "content": { "mod": MOD } }] })).unwrap();
+        uninstall_from(&home).unwrap();
+        assert!(!folder.exists());
+        assert_eq!(read_json(&file).unwrap(), json!({ "children": [{ "id": "work" }] }));
+
+        fs::remove_dir_all(&home).unwrap();
+    }
 }

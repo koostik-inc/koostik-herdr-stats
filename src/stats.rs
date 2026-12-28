@@ -159,7 +159,7 @@ fn short_cpu_name(name: &str) -> String {
     let name = name.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
     let words: Vec<&str> = name
         .split_whitespace()
-        .take_while(|word| !matches!(*word, "@" | "w/" | "with") && !word.ends_with("-Core"))
+        .take_while(|word| !matches!(*word, "@" | "w/" | "with") && !word.ends_with("-Core") && !word.ends_with("-Cores"))
         .filter(|word| !matches!(*word, "CPU" | "Processor"))
         .collect();
     words.join(" ")
@@ -182,6 +182,7 @@ mod tests {
     fn cpu_names_lose_their_padding() {
         for (full, short) in [
             ("AMD Ryzen Threadripper 2950X 16-Core Processor  ", "AMD Ryzen Threadripper 2950X"),
+            ("AMD Ryzen Threadripper PRO 5995WX 64-Cores     ", "AMD Ryzen Threadripper PRO 5995WX"),
             ("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz", "Intel Core i7-9700K"),
             ("13th Gen Intel(R) Core(TM) i9-13900K", "13th Gen Intel Core i9-13900K"),
             ("AMD Ryzen 7 7840U w/ Radeon 780M Graphics", "AMD Ryzen 7 7840U"),
